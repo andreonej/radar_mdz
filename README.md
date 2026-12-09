@@ -2,7 +2,7 @@
 
 PWA mobile-first de monitoreo y alerta temprana de tormentas basada en las imágenes de reflectividad del radar meteorológico de la Dirección de Contingencias Climáticas (DCC) de Mendoza.
 
-> **Estado actual:** Fase 1 (Motor de Ingesta `RadarIngestion`) en verificación. Ver [`PROJECT_STATUS.md`](./PROJECT_STATUS.md).
+> **Estado actual:** Fase 5 (Proyección y Motor de Alertas) implementada. Ver [`PROJECT_STATUS.md`](./PROJECT_STATUS.md).
 
 ## Stack Tecnológico
 

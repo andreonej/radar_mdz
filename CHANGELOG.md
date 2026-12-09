@@ -26,3 +26,11 @@
 ### Agregado
 - Módulo `CellTracker` en `src/services/tracking/CellTracker.ts` con asociación multi-criterio, splits/merges, coasting ante cuadros faltantes, registro explícito de causas de terminación y cinemática basada en tiempo real entre frames.
 - Suite de tests en `src/tests/tracking/cellTracker.test.ts` (6 escenarios incluyendo secuencia real `20261208_234600..235200`).
+
+## [0.5.0] — Fase 5 (2026-12-08)
+### Agregado
+- Proyección cinemática de celdas a 15, 30 y 45 minutos con radio de incertidumbre configurable y degradación conservadora por confianza/coasting.
+- `AlertEngine` con riesgo configurable por reflectividad, proximidad y movimiento respecto al punto de referencia del radar; inhibición ante datos vencidos, celdas en coasting o confianza insuficiente.
+- Cooldown de notificación por `cellId`, reproductor de tono mediante Web Audio y conectores HTTP genérico y ntfy.
+### Nota
+- Los umbrales iniciales y el radio de incertidumbre son valores operativos configurables, no probabilidades ni umbrales meteorológicos validados.

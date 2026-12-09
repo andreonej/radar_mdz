@@ -55,6 +55,13 @@ La primera versión funciona íntegramente en el navegador como una Progressive 
 
 - `src/services/tracking/CellTracker.ts`: Motor de seguimiento multi-criterio entre cuadros reales (`distancia`, `solapamiento IoU/contención`, `tamaño`, `forma`, `intensidad` y `coherencia con vector previo`), con identidad persistente (`cellId`), registro explícito de causas (`NEW`, `TRACKED`, `SPLIT_CHILD`, `MERGED`, `COASTED`, `DISSIPATED`), cinemática con delta temporal real (`km/h`, rumbo, rosa cardinal), tendencia de intensidad/superficie e indicador de confianza degradable ante ambigüedades o huecos.
 
+### Módulo `AlertEngine` (Fase 5)
+
+- `src/services/alerts/TrajectoryProjector.ts`: Proyecta la posición de la celda a 15/30/45 minutos y entrega un radio configurable de tolerancia que crece con el horizonte y se amplía ante menor confianza o cuadros perdidos. El radio no expresa probabilidad estadística.
+- `src/services/alerts/AlertEngine.ts`: Clasifica riesgo por dBZ y distancia configurable al punto de referencia, marca aproximación/alejamiento/estacionariedad, conserva nivel de confianza cualitativo y bloquea alertas con radar vencido, celda coasting o confianza inferior al mínimo. Cooldown en memoria por `cellId`.
+- `SoundAlertPlayer.ts` ofrece un tono Web Audio tras interacción del usuario. `ExternalNotifiers.ts` incluye adaptadores HTTP genérico y ntfy; Telegram/Web Push requieren un backend seguro y no se envían credenciales desde el cliente.
+- Valores de partida (35/45/60 dBZ, 100 km, crecimiento de tolerancia 8 km/h) son configurables y requieren calibración meteorológica.
+
 ## 3. Preparación para Backend de Monitoreo Permanente
 
 Toda la lógica pura (`time.ts`, `PngValidator.ts`, `RadarStatus.ts`, y futuros `Geography`, `CellTracker`, `AlertEngine`) está desacoplada de React y del DOM, permitiendo reutilizarla en un servicio Node/Worker continuo para alertas push externas (Telegram, `ntfy.sh`, Web Push) cuando la PWA esté cerrada.
