@@ -52,3 +52,13 @@
 - Comandos de instalación del navegador y ejecución documentados en README.
 ### Verificado
 - Vitest: 30/30; Playwright: 2/2; `npm.cmd run build`: exitoso.
+
+## [0.8.0] — Ubicación, alertas personales e historial animado (2026-12-08)
+### Agregado
+- Instancia Leaflet persistente para conservar zoom/centro al actualizar la imagen y las celdas.
+- Ubicación solicitada bajo acción del usuario, precisión visible, marcador GPS y alternativa de punto manual; no se guarda ni envía.
+- Estado de proximidad separado del riesgo dBZ: sobre zona, aproximación con ETA estimada, alejamiento, cercano o fuera de proyección.
+- Reproducción/pausa y velocidad para hasta 18 frames retenidos; el audio se inhibe durante el historial.
+- Regresiones Vitest y Playwright para alertas personales, zoom, ubicación, animación y móvil.
+### Verificado
+- Vitest: 34/34; Playwright Chromium: 6/6; build de producción exitoso.

@@ -1,4 +1,4 @@
-import type { RadarBounds } from '../geography';
+import type { GeoPoint, RadarBounds } from '../geography';
 import type { RadarFrameRecord } from '../../types/radar';
 import type { RadarStorage } from '../radar/RadarStorage';
 import type {
@@ -7,6 +7,7 @@ import type {
 } from '../../workers/imageProcessor.worker';
 import {
   processRgbaFrame,
+  sampleReflectivityAtGeoPoint,
   type ProcessedRadarFrame,
   type ProcessorConfig,
 } from './ImageProcessor';
@@ -145,6 +146,16 @@ export class ImageProcessorClient {
       bounds,
       config,
     });
+  }
+
+  async sampleReflectivityAtPoint(
+    frame: RadarFrameRecord,
+    point: GeoPoint,
+    bounds: RadarBounds
+  ) {
+    const decode = this.mainThreadDecoder ?? defaultMainThreadDecoder;
+    const decoded = await decode(frame.blob);
+    return sampleReflectivityAtGeoPoint(decoded.rgba, decoded.width, decoded.height, point, bounds);
   }
 
   async processAndCacheFrame(

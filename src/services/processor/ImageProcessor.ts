@@ -1,6 +1,7 @@
 import {
   DEFAULT_RADAR_BOUNDS,
   estimateKmPerPixel,
+  latLonToPixel,
   pixelToLatLon,
   type GeoPoint,
   type RadarBounds,
@@ -80,6 +81,23 @@ export interface ProcessedRadarFrame {
   excludedClutterPixels: number;
   discardedNoisePixels: number;
   cells: DetectedStormCore[];
+}
+
+export function sampleReflectivityAtGeoPoint(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  point: GeoPoint,
+  bounds: RadarBounds = DEFAULT_RADAR_BOUNDS,
+  classifier = new ReflectivityPaletteClassifier()
+) {
+  if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+    throw new Error('Dimensiones o buffer RGBA inválidos para muestrear reflectividad.');
+  }
+  const pixel = latLonToPixel(point.lat, point.lon, bounds, { width, height });
+  if (!pixel.inBounds) return null;
+  const offset = (pixel.row * width + pixel.col) * 4;
+  return classifier.classifyPixel(rgba[offset]!, rgba[offset + 1]!, rgba[offset + 2]!, rgba[offset + 3]!);
 }
 
 export interface ProcessRgbaInput {

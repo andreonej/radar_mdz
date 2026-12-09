@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { DEFAULT_RADAR_BOUNDS, isPointInBounds } from '../../services/geography';
+import { DEFAULT_RADAR_BOUNDS, isPointInBounds, pixelToLatLon } from '../../services/geography';
 import {
   buildClutterBitmap,
   detectPersistentClutterPixels,
   ImageProcessorClient,
   OFFICIAL_DBZ_PALETTE,
   processRgbaFrame,
+  sampleReflectivityAtGeoPoint,
   ReflectivityPaletteClassifier,
 } from '../../services/processor';
 import { RadarStorage } from '../../services/radar/RadarStorage';
@@ -335,5 +336,24 @@ describe('ImageProcessor & ReflectivityPalette', () => {
     await storage.clearProcessedFrames();
     expect(await storage.getProcessedFrame('20261208_234600')).toBeNull();
     expect(await storage.getFrameById('20261208_234600')).not.toBeNull();
+  });
+
+  it('lee la reflectividad exacta del píxel geográfico usando la paleta oficial del PNG real', () => {
+    const fixturePath = path.resolve(__dirname, '../fixtures/radar/20261208_235200_dbz.png');
+    const decoded = decodePngRgbaForTest(fixturePath);
+    const band = OFFICIAL_DBZ_PALETTE.find((item) => item.id === '20-30')!;
+    let pixelOffset = -1;
+    for (let offset = 0; offset < decoded.rgba.length; offset += 4) {
+      if (decoded.rgba[offset] === band.r && decoded.rgba[offset + 1] === band.g && decoded.rgba[offset + 2] === band.b && decoded.rgba[offset + 3]! >= 180) {
+        pixelOffset = offset;
+        break;
+      }
+    }
+    expect(pixelOffset).toBeGreaterThanOrEqual(0);
+    const pixel = pixelOffset / 4;
+    const point = pixelToLatLon((pixel % decoded.width) + 0.5, Math.floor(pixel / decoded.width) + 0.5);
+    const sample = sampleReflectivityAtGeoPoint(decoded.rgba, decoded.width, decoded.height, point);
+    expect(sample?.dbz).toBe(25);
+    expect(sample?.band.id).toBe('20-30');
   });
 });

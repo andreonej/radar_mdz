@@ -2,7 +2,7 @@
 
 PWA mobile-first de monitoreo y alerta temprana de tormentas basada en las imágenes de reflectividad del radar meteorológico de la Dirección de Contingencias Climáticas (DCC) de Mendoza.
 
-> **Estado actual:** Fase 7 implementada. El pipeline tiene fixtures reales, cobertura unitaria y E2E. Ver [`PROJECT_STATUS.md`](./PROJECT_STATUS.md).
+> **Estado actual:** Fase 7 implementada, con mejoras posteriores de ubicación personal, proximidad de alertas y animación del historial. Ver [`PROJECT_STATUS.md`](./PROJECT_STATUS.md).
 
 ## Stack Tecnológico
 

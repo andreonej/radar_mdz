@@ -58,20 +58,21 @@ La primera versión funciona íntegramente en el navegador como una Progressive 
 ### Módulo `AlertEngine` (Fase 5)
 
 - `src/services/alerts/TrajectoryProjector.ts`: Proyecta la posición de la celda a 15/30/45 minutos y entrega un radio configurable de tolerancia que crece con el horizonte y se amplía ante menor confianza o cuadros perdidos. El radio no expresa probabilidad estadística.
-- `src/services/alerts/AlertEngine.ts`: Clasifica riesgo por dBZ y distancia configurable al punto de referencia, marca aproximación/alejamiento/estacionariedad, conserva nivel de confianza cualitativo y bloquea alertas con radar vencido, celda coasting o confianza inferior al mínimo. Cooldown en memoria por `cellId`.
+- `src/services/alerts/AlertEngine.ts`: Separa nivel de riesgo dBZ de proximidad a un punto objetivo. Acepta ubicación y precisión estimada; clasifica `OVER_AREA`, `APPROACHING`, `RECEDING`, `NEARBY`, `OUTSIDE` o `UNKNOWN`, estima ETA de entrada al radio de impacto y bloquea proximidad con datos vencidos. El radio inicial de impacto es configurable y no está validado meteorológicamente.
 - `SoundAlertPlayer.ts` ofrece un tono Web Audio tras interacción del usuario. `ExternalNotifiers.ts` incluye adaptadores HTTP genérico y ntfy; Telegram/Web Push requieren un backend seguro y no se envían credenciales desde el cliente.
 - Valores de partida (35/45/60 dBZ, 100 km, crecimiento de tolerancia 8 km/h) son configurables y requieren calibración meteorológica.
 
 ### Interfaz PWA (Fase 6)
 
-- `src/app/App.tsx` integra la ingesta, reprocesa hasta seis frames recientes mediante `ImageProcessorClient`, reconstruye el tracking para el frame seleccionado y presenta las alertas/proyecciones.
-- Leaflet muestra el PNG sobre teselas estándar de OpenStreetMap con filtro CSS oscuro, los centros de las celdas y el origen del radar. Esta capa base no requiere API key. El control temporal usa hora local `America/Argentina/Mendoza`.
+- `src/app/App.tsx` integra la ingesta, procesa hasta 18 frames retenidos con `ImageProcessorClient`, reconstruye el tracking para el frame seleccionado y presenta las alertas/proyecciones. El usuario puede reproducir/pausar el historial a distintas velocidades; los sonidos solo se evalúan en el frame en vivo.
+- Leaflet mantiene una única instancia de mapa al cambiar de frame. Muestra el PNG sobre teselas estándar de OpenStreetMap con filtro CSS oscuro, los centros de celdas, el origen del radar y la ubicación/precisión del usuario. Geolocalización solo se solicita al pulsar; ubicación manual disponible en mapa; no se persiste.
 - La PWA se genera con `vite-plugin-pwa` (manifest instalable y service worker de precache para el shell). La disponibilidad de frames nuevos sigue dependiendo del proxy de radar accesible desde el hosting.
 
 ### Validación final (Fase 7)
 
 - `src/tests/fixtures/radar/` conserva cuatro PNG reales consecutivos. Vitest valida sus bytes, bandas, detecciones y continuidad de tracking.
 - `e2e/radar-dashboard.spec.ts` intercepta la ruta de ingesta y entrega un fixture real a Chromium, comprobando el estado operativo, las celdas y las proyecciones; una segunda prueba comprueba el layout mobile.
+- Las regresiones adicionales cubren conservar zoom, ubicación GPS/manual, reproducción temporal y evitar audio histórico.
 - Ejecutar `npm run test` y `npm run test:e2e`. La segunda requiere Chromium instalado (`npx playwright install chromium`).
 
 ## 3. Preparación para Backend de Monitoreo Permanente
