@@ -68,6 +68,12 @@ La primera versión funciona íntegramente en el navegador como una Progressive 
 - Leaflet muestra el PNG sobre teselas estándar de OpenStreetMap con filtro CSS oscuro, los centros de las celdas y el origen del radar. Esta capa base no requiere API key. El control temporal usa hora local `America/Argentina/Mendoza`.
 - La PWA se genera con `vite-plugin-pwa` (manifest instalable y service worker de precache para el shell). La disponibilidad de frames nuevos sigue dependiendo del proxy de radar accesible desde el hosting.
 
+### Validación final (Fase 7)
+
+- `src/tests/fixtures/radar/` conserva cuatro PNG reales consecutivos. Vitest valida sus bytes, bandas, detecciones y continuidad de tracking.
+- `e2e/radar-dashboard.spec.ts` intercepta la ruta de ingesta y entrega un fixture real a Chromium, comprobando el estado operativo, las celdas y las proyecciones; una segunda prueba comprueba el layout mobile.
+- Ejecutar `npm run test` y `npm run test:e2e`. La segunda requiere Chromium instalado (`npx playwright install chromium`).
+
 ## 3. Preparación para Backend de Monitoreo Permanente
 
 Toda la lógica pura (`time.ts`, `PngValidator.ts`, `RadarStatus.ts`, y futuros `Geography`, `CellTracker`, `AlertEngine`) está desacoplada de React y del DOM, permitiendo reutilizarla en un servicio Node/Worker continuo para alertas push externas (Telegram, `ntfy.sh`, Web Push) cuando la PWA esté cerrada.

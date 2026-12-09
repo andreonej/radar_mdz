@@ -44,3 +44,11 @@
 
 ## Corrección de mapa base (2026-12-08)
 - Se reemplazaron las teselas CARTO, que ahora muestran marca de API key requerida sin una clave, por las teselas estándar de OpenStreetMap con estilo oscuro aplicado por CSS.
+
+## [0.7.0] — Fase 7 (2026-12-08)
+### Agregado
+- Suite E2E Playwright en Chromium con fixture PNG real interceptado en la ingesta, comprobando estado online, celdas, proyecciones y tamaño del mapa.
+- Caso mobile que valida que el dashboard no desborde el ancho de pantalla.
+- Comandos de instalación del navegador y ejecución documentados en README.
+### Verificado
+- Vitest: 30/30; Playwright: 2/2; `npm.cmd run build`: exitoso.

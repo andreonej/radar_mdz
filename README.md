@@ -2,14 +2,14 @@
 
 PWA mobile-first de monitoreo y alerta temprana de tormentas basada en las imágenes de reflectividad del radar meteorológico de la Dirección de Contingencias Climáticas (DCC) de Mendoza.
 
-> **Estado actual:** Fase 6 (Interfaz PWA Mobile-First) implementada. Ver [`PROJECT_STATUS.md`](./PROJECT_STATUS.md).
+> **Estado actual:** Fase 7 implementada. El pipeline tiene fixtures reales, cobertura unitaria y E2E. Ver [`PROJECT_STATUS.md`](./PROJECT_STATUS.md).
 
 ## Stack Tecnológico
 
 - **Frontend:** React 19 + TypeScript (modo estricto) + Tailwind CSS v4
 - **Build & Dev Proxy:** Vite
 - **Almacenamiento local:** IndexedDB (`raw_frames`, `processed_frames`, `app_settings`)
-- **Tests:** Vitest + `fake-indexeddb` + jsdom (fixtures reales del radar de Mendoza)
+- **Tests:** Vitest + `fake-indexeddb` + jsdom; Playwright para flujos E2E con fixtures reales
 
 ## Requisitos de Entorno
 
@@ -23,8 +23,11 @@ npm.cmd install
 npm.cmd run dev        # Servidor de desarrollo con proxy CORS /api/radar
 npm.cmd run typecheck  # Verificación estricta de TypeScript
 npm.cmd test           # Suite de pruebas automatizadas (Vitest)
+npm.cmd run test:e2e   # Pruebas E2E (requiere Chromium de Playwright)
 npm.cmd run build      # Compilación de producción
 ```
+
+Para preparar Chromium la primera vez: `npx.cmd playwright install chromium` (si Playwright solicita el ejecutable headless, ejecutar `npx.cmd playwright install chromium-headless-shell`).
 
 ## Variables de Entorno Opcionales
 
