@@ -62,6 +62,12 @@ La primera versión funciona íntegramente en el navegador como una Progressive 
 - `SoundAlertPlayer.ts` ofrece un tono Web Audio tras interacción del usuario. `ExternalNotifiers.ts` incluye adaptadores HTTP genérico y ntfy; Telegram/Web Push requieren un backend seguro y no se envían credenciales desde el cliente.
 - Valores de partida (35/45/60 dBZ, 100 km, crecimiento de tolerancia 8 km/h) son configurables y requieren calibración meteorológica.
 
+### Interfaz PWA (Fase 6)
+
+- `src/app/App.tsx` integra la ingesta, reprocesa hasta seis frames recientes mediante `ImageProcessorClient`, reconstruye el tracking para el frame seleccionado y presenta las alertas/proyecciones.
+- Leaflet muestra el PNG sobre teselas estándar de OpenStreetMap con filtro CSS oscuro, los centros de las celdas y el origen del radar. Esta capa base no requiere API key. El control temporal usa hora local `America/Argentina/Mendoza`.
+- La PWA se genera con `vite-plugin-pwa` (manifest instalable y service worker de precache para el shell). La disponibilidad de frames nuevos sigue dependiendo del proxy de radar accesible desde el hosting.
+
 ## 3. Preparación para Backend de Monitoreo Permanente
 
 Toda la lógica pura (`time.ts`, `PngValidator.ts`, `RadarStatus.ts`, y futuros `Geography`, `CellTracker`, `AlertEngine`) está desacoplada de React y del DOM, permitiendo reutilizarla en un servicio Node/Worker continuo para alertas push externas (Telegram, `ntfy.sh`, Web Push) cuando la PWA esté cerrada.

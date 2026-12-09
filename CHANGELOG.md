@@ -34,3 +34,13 @@
 - Cooldown de notificación por `cellId`, reproductor de tono mediante Web Audio y conectores HTTP genérico y ntfy.
 ### Nota
 - Los umbrales iniciales y el radio de incertidumbre son valores operativos configurables, no probabilidades ni umbrales meteorológicos validados.
+
+## [0.6.0] — Fase 6 (2026-12-08)
+### Agregado
+- Dashboard mobile-first con mapa Leaflet oscuro, overlay del último PNG, marcadores de celdas y selector temporal de frames.
+- Estado operativo del radar, lista de celdas y panel de riesgo/proyección con confianza cualitativa.
+- Sonido opcional con Web Audio, icono y manifest instalables y service worker generado por `vite-plugin-pwa`.
+- Dependencias Leaflet y `vite-plugin-pwa`.
+
+## Corrección de mapa base (2026-12-08)
+- Se reemplazaron las teselas CARTO, que ahora muestran marca de API key requerida sin una clave, por las teselas estándar de OpenStreetMap con estilo oscuro aplicado por CSS.
