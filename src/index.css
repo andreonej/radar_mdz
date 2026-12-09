@@ -88,6 +88,11 @@ button { font: inherit; }
 .risk-high { color: #ff9a57; background: #382216; }
 .risk-critical { color: #ff7373; background: #391b21; }
 .risk-low { color: #9cc8dc; background: #172a34; }
+.risk-none { color: #86d2ac; background: #153126; }
+.hail-card { border-color: #3b3020; }
+.hail-card .eyebrow { color: #e9b950; }
+.hail-message { margin: 9px 0 5px; color: #f1d79b; font-size: 10px; line-height: 1.55; }
+.hail-message b { color: #fff0c4; }
 .projection-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 13px; }
 .projection-row div { display: flex; flex-direction: column; gap: 6px; background: #0b131d; padding: 9px 7px; border-radius: 7px; }
 .projection-row small, .projection-row span { font-size: 8px; color: #8191a4; }

@@ -5,9 +5,10 @@ import { projectCellTrajectory, type CellProjection } from './TrajectoryProjecto
 export type AlertRiskLevel = 'NONE' | 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
 export type MovementTrend = 'APPROACHING' | 'RECEDING' | 'STATIONARY' | 'UNKNOWN';
 export type ProximityStatus = 'OVER_AREA' | 'APPROACHING' | 'RECEDING' | 'NEARBY' | 'OUTSIDE' | 'UNKNOWN';
-export interface CellAlert { cellId: string; risk: AlertRiskLevel; movement: MovementTrend; proximity: ProximityStatus; distanceToTargetKm: number | null; etaMinutes: number | null; confidence: TrackedCell['trackingConfidence']; projection: CellProjection; reasons: string[]; evaluatedAtUtc: string; }
-export interface AlertEngineConfig { referencePoint: GeoPoint; cooldownMinutes: number; minConfidence: TrackedCell['trackingConfidence']; minDbz: number; highDbz: number; criticalDbz: number; nearRadiusKm: number; impactRadiusKm: number; }
-export const DEFAULT_ALERT_CONFIG: AlertEngineConfig = { referencePoint: { lat: -34, lon: -68 }, cooldownMinutes: 15, minConfidence: 'LOW', minDbz: 35, highDbz: 45, criticalDbz: 60, nearRadiusKm: 50, impactRadiusKm: 10 };
+export type HailSignal = 'POTENTIAL' | 'INSUFFICIENT' | 'NONE';
+export interface CellAlert { cellId: string; risk: AlertRiskLevel; hailSignal: HailSignal; movement: MovementTrend; proximity: ProximityStatus; distanceToTargetKm: number | null; etaMinutes: number | null; confidence: TrackedCell['trackingConfidence']; projection: CellProjection; reasons: string[]; evaluatedAtUtc: string; }
+export interface AlertEngineConfig { referencePoint: GeoPoint; cooldownMinutes: number; minConfidence: TrackedCell['trackingConfidence']; minDbz: number; highDbz: number; criticalDbz: number; hailPotentialDbz: number; hailMinObservations: number; nearRadiusKm: number; impactRadiusKm: number; }
+export const DEFAULT_ALERT_CONFIG: AlertEngineConfig = { referencePoint: { lat: -34, lon: -68 }, cooldownMinutes: 15, minConfidence: 'LOW', minDbz: 35, highDbz: 45, criticalDbz: 60, hailPotentialDbz: 55, hailMinObservations: 2, nearRadiusKm: 60, impactRadiusKm: 10 };
 const CONFIDENCE_RANK = { LOW: 0, MEDIUM: 1, HIGH: 2 } as const;
 const RISK_RANK: Record<AlertRiskLevel, number> = { NONE: 0, LOW: 1, MODERATE: 2, HIGH: 3, CRITICAL: 4 };
 
@@ -32,7 +33,7 @@ export class AlertEngine {
     const entersProjectedArea = referencePoint !== null && projection.positions.some((position) => calculateDistanceKm(position.center, referencePoint) <= this.config.impactRadiusKm + position.radiusKm + Math.max(0, referenceAccuracyKm));
     const proximity: ProximityStatus = !radarFresh || referencePoint === null ? 'UNKNOWN'
       : overlapsCurrentArea ? 'OVER_AREA'
-      : movement === 'APPROACHING' && entersProjectedArea ? 'APPROACHING'
+      : movement === 'APPROACHING' && (entersProjectedArea || (distNow !== null && distNow <= this.config.nearRadiusKm)) ? 'APPROACHING'
       : movement === 'RECEDING' ? 'RECEDING'
       : distNow! <= this.config.nearRadiusKm ? 'NEARBY' : 'OUTSIDE';
     let etaMinutes: number | null = null;
@@ -43,6 +44,10 @@ export class AlertEngine {
     }
     const eligible = radarFresh && cell.lifecycleState !== 'COASTED' && CONFIDENCE_RANK[cell.trackingConfidence] >= CONFIDENCE_RANK[this.config.minConfidence];
     const dbz = cell.currentCore.maxDbz;
+    const hailDataReady = radarFresh && cell.lifecycleState !== 'COASTED' && cell.history.length >= this.config.hailMinObservations && CONFIDENCE_RANK[cell.trackingConfidence] >= CONFIDENCE_RANK.MEDIUM;
+    const hailSignal: HailSignal = dbz >= this.config.hailPotentialDbz
+      ? hailDataReady ? 'POTENTIAL' : 'INSUFFICIENT'
+      : 'NONE';
     let risk: AlertRiskLevel = 'NONE';
     if (eligible && dbz >= this.config.minDbz) {
       risk = dbz >= this.config.criticalDbz ? 'CRITICAL' : dbz >= this.config.highDbz ? 'HIGH' : 'MODERATE';
@@ -54,18 +59,22 @@ export class AlertEngine {
     if (cell.lifecycleState === 'COASTED') reasons.push('Celda sin detección directa en el último cuadro.');
     if (!eligible && radarFresh) reasons.push(`Confianza de tracking insuficiente (${cell.trackingConfidence}).`);
     if (dbz >= this.config.minDbz) reasons.push(`Núcleo de ${dbz} dBZ.`);
+    if (hailSignal === 'POTENTIAL') reasons.push(`Reflectividad alta (${dbz} dBZ) persistente en ${cell.history.length} cuadros: señal compatible con potencial de granizo, no confirmación.`);
+    else if (hailSignal === 'INSUFFICIENT') reasons.push(`Se observan ${dbz} dBZ, pero faltan cuadros o confianza suficientes para valorar potencial de granizo.`);
     if (proximity === 'OVER_AREA') reasons.push('El área detectada coincide con la ubicación seleccionada.');
-    else if (proximity === 'APPROACHING') reasons.push('La trayectoria proyectada alcanza el radio de impacto configurado.');
+    else if (proximity === 'APPROACHING') reasons.push(`La celda se dirige hacia la ubicación y está dentro del radio de aviso de ${this.config.nearRadiusKm} km o alcanza el radio de impacto proyectado.`);
     else if (proximity === 'RECEDING') reasons.push('La celda se desplaza alejándose de la ubicación seleccionada.');
     else if (referencePoint === null) reasons.push('Ubica tu punto para evaluar si la tormenta se acerca a tu zona.');
-    return { cellId: cell.cellId, risk, movement, proximity, distanceToTargetKm: distNow, etaMinutes, confidence: cell.trackingConfidence, projection, reasons, evaluatedAtUtc: now.toISOString() };
+    return { cellId: cell.cellId, risk, hailSignal, movement, proximity, distanceToTargetKm: distNow, etaMinutes, confidence: cell.trackingConfidence, projection, reasons, evaluatedAtUtc: now.toISOString() };
   }
-  shouldNotify(alert: CellAlert, now = new Date()): boolean {
-    if (alert.risk === 'NONE') return false;
+  shouldNotify(alert: CellAlert, category: 'APPROACH' | 'HAIL' = 'APPROACH', now = new Date()): boolean {
+    if (category === 'APPROACH' && alert.proximity !== 'OVER_AREA' && alert.proximity !== 'APPROACHING') return false;
+    if (category === 'HAIL' && alert.hailSignal !== 'POTENTIAL') return false;
     const nowMs = now.getTime();
-    const last = this.lastNotified.get(alert.cellId);
+    const key = `${alert.cellId}:${category}`;
+    const last = this.lastNotified.get(key);
     if (last !== undefined && nowMs - last < this.config.cooldownMinutes * 60_000) return false;
-    this.lastNotified.set(alert.cellId, nowMs);
+    this.lastNotified.set(key, nowMs);
     return true;
   }
   getRiskRank(risk: AlertRiskLevel): number { return RISK_RANK[risk]; }

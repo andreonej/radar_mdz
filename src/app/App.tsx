@@ -156,13 +156,21 @@ export function App() {
   const tracks = trackingHistory[selectedIndex]?.activeCells ?? [];
   const selectedCell = tracks.find((cell) => cell.cellId === selectedCellId) ?? tracks[0] ?? null;
   const selectCell = useCallback((id: string) => setSelectedCellId(id), []);
-  const alerts = useMemo(() => alertEngine.evaluate(tracks, { radarFresh: snapshot.isDataFreshForAlerts && isLive, referencePoint: userLocation?.point ?? null, referenceAccuracyKm: userLocation ? userLocation.accuracyMeters / 1000 : 0 }), [alertEngine, tracks, snapshot.isDataFreshForAlerts, userLocation, isLive]);
+  const alerts = useMemo(() => alertEngine.evaluate(tracks, { radarFresh: snapshot.isDataFreshForAlerts, referencePoint: userLocation?.point ?? null, referenceAccuracyKm: userLocation ? userLocation.accuracyMeters / 1000 : 0 }), [alertEngine, tracks, snapshot.isDataFreshForAlerts, userLocation]);
   const selectedCellAlert = alerts.find((alert) => alert.cellId === selectedCell?.cellId) ?? null;
   const proximityOrder: Record<CellAlert['proximity'], number> = { OVER_AREA: 0, APPROACHING: 1, NEARBY: 2, RECEDING: 3, OUTSIDE: 4, UNKNOWN: 5 };
   const focusedAlert = userLocation
     ? [...alerts].sort((a, b) => proximityOrder[a.proximity] - proximityOrder[b.proximity] || alertEngine.getRiskRank(b.risk) - alertEngine.getRiskRank(a.risk) || (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? selectedCellAlert
     : selectedCellAlert;
   const focusedCell = tracks.find((cell) => cell.cellId === focusedAlert?.cellId) ?? selectedCell;
+  const hailCandidate = userLocation ? alerts
+    .filter((alert) => alert.hailSignal === 'POTENTIAL' && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING' || (alert.proximity === 'NEARBY' && alert.movement !== 'RECEDING')))
+    .sort((a, b) => (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? null : null;
+  const hailInsufficient = userLocation ? alerts
+    .filter((alert) => alert.hailSignal === 'INSUFFICIENT' && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING' || (alert.proximity === 'NEARBY' && alert.movement !== 'RECEDING')))
+    .sort((a, b) => (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? null : null;
+  const hailCell = tracks.find((cell) => cell.cellId === hailCandidate?.cellId) ?? null;
+  const hailInsufficientCell = tracks.find((cell) => cell.cellId === hailInsufficient?.cellId) ?? null;
   const sampledDbz = locationReflectivity !== null && locationReflectivity.frameId === activeFrame?.frameId && locationReflectivity.status === 'sampled' ? locationReflectivity.dbz : null;
   const directPointRisk = sampledDbz === null || sampledDbz < DEFAULT_ALERT_CONFIG.minDbz || !snapshot.isDataFreshForAlerts || !isLive
     ? 'NONE'
@@ -190,13 +198,14 @@ export function App() {
   useEffect(() => {
     if (!soundEnabled || !snapshot.isDataFreshForAlerts || !userLocation || !isLive) return;
     for (const alert of alerts) {
-      if (alert.risk !== 'NONE' && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING') && alertEngine.shouldNotify(alert)) void soundPlayer.play();
+      if (alertEngine.shouldNotify(alert, 'APPROACH')) void soundPlayer.play();
+      if (alertEngine.shouldNotify(alert, 'HAIL')) void soundPlayer.play();
     }
   }, [alerts, alertEngine, soundEnabled, snapshot.isDataFreshForAlerts, soundPlayer, userLocation, isLive]);
 
   useEffect(() => {
     if (!isPlaying || processed.length < 2) return;
-    if (selectedIndex >= processed.length - 1) { setIsPlaying(false); return; }
+    if (selectedIndex >= processed.length - 1) { setIsPlaying(false); setIsLive(true); return; }
     const timer = window.setTimeout(() => setSelectedIndex((index) => Math.min(index + 1, processed.length - 1)), 1000 / playbackRate);
     return () => window.clearTimeout(timer);
   }, [isPlaying, selectedIndex, processed.length, playbackRate]);
@@ -243,7 +252,7 @@ export function App() {
     setPickLocation(false);
   }, []);
 
-  function seekFrame(index: number) { setIsPlaying(false); setIsLive(false); setSelectedIndex(index); }
+  function seekFrame(index: number) { setIsPlaying(false); setIsLive(index >= processed.length - 1); setSelectedIndex(index); }
   function goLive() { setIsPlaying(false); setIsLive(true); setSelectedIndex(processed.length - 1); }
   function togglePlayback() {
     if (!processed.length) return;
@@ -253,20 +262,18 @@ export function App() {
   }
 
   const cellSituation = focusedAlert?.proximity === 'OVER_AREA'
-    ? 'La celda detectada ya alcanza tu zona.'
+    ? 'ALERTA: una celda ya alcanza tu zona.'
     : focusedAlert?.proximity === 'APPROACHING'
-      ? `La celda ${focusedAlert.cellId} se aproxima${focusedAlert.etaMinutes !== null ? ` · ETA estimada: ~${focusedAlert.etaMinutes} min` : ''}.`
+      ? `ALERTA: la celda ${focusedAlert.cellId} se aproxima${focusedAlert.etaMinutes !== null ? ` · posible llegada en ~${focusedAlert.etaMinutes} min` : ''}.`
       : focusedAlert?.proximity === 'RECEDING'
-        ? 'La celda se está alejando de tu ubicación.'
+        ? 'Sin alerta de aproximación: la celda se está alejando de tu ubicación.'
         : focusedAlert?.proximity === 'NEARBY'
           ? 'La celda está cerca, sin proyección clara hacia tu zona.'
           : focusedAlert?.proximity === 'OUTSIDE'
             ? 'La proyección actual no alcanza tu zona en 45 minutos.'
-          : !isLive
-              ? 'Frame histórico: vuelve al actual para evaluar alertas en vivo.'
-              : userLocation && !snapshot.isDataFreshForAlerts
+          : userLocation && !snapshot.isDataFreshForAlerts
                 ? 'Sin datos recientes para evaluar la situación en tu zona.'
-              : 'Activa tu ubicación para saber si la tormenta afecta tu zona.';
+          : 'Activa tu ubicación para saber si la tormenta afecta tu zona.';
 
   const pointObservation = !locationReflectivity || locationReflectivity.frameId !== activeFrame?.frameId || locationReflectivity.status === 'loading'
     ? isPlaying ? 'La lectura puntual se pausa durante la animación.' : 'Leyendo reflectividad exacta en tu ubicación…'
@@ -313,10 +320,20 @@ export function App() {
         </section>
         <section className="panel-card"><div className="section-heading"><div><p className="eyebrow">ANÁLISIS EN VIVO</p><h2>Celdas detectadas <span className="count">{tracks.length}</span></h2></div></div>{tracks.length === 0 ? <div className="empty-state"><span>◌</span><p>No hay núcleos activos en este cuadro.</p><small>La detección requiere ecos de reflectividad sostenidos.</small></div> : <div className="cell-list">{tracks.map((cell) => <button key={cell.cellId} className={`cell-row ${selectedCell?.cellId === cell.cellId ? 'selected' : ''}`} onClick={() => setSelectedCellId(cell.cellId)}><span className="cell-symbol">✳</span><span className="cell-info"><b>{cell.cellId.replace('_', ' ').toUpperCase()}</b><small>{cell.directionLabel} · {cell.speedKmH === null ? 'sin vector' : `${Math.round(cell.speedKmH)} km/h`}</small></span><span className="dbz-value">{cell.currentCore.maxDbz}<small>dBZ</small></span></button>)}</div>}</section>
         <section className="panel-card risk-card">
-          <div className="section-heading"><div><p className="eyebrow">SITUACIÓN · PROYECCIÓN 45 MIN</p><h2>{directPointRisk !== 'NONE' ? `Eco sobre tu ubicación: ${sampledDbz} dBZ` : focusedAlert && focusedAlert.risk !== 'NONE' ? `Riesgo de celda: ${focusedAlert.risk.toLowerCase()}` : 'Sin alerta actual en tu punto'}</h2></div><span className={`risk-badge risk-${(directPointRisk !== 'NONE' ? directPointRisk : focusedAlert?.risk ?? 'NONE').toLowerCase()}`}>{directPointRisk !== 'NONE' ? directPointRisk : focusedAlert?.risk ?? '—'}</span></div>
-          {!isLive && <p className="historical-note">Estás viendo el frame {selectedIndex + 1}/{processed.length}. Las alertas actuales se evalúan en el frame más reciente. <button type="button" onClick={goLive}>IR A ACTUAL</button></p>}
-          {userLocation && <p className={`situation ${directPointRisk !== 'NONE' ? 'situation-over_area' : 'situation-unknown'}`}>{pointObservation}<small className="observation-time">Frame: {activeTime}</small></p>}
-          {focusedAlert && focusedCell ? <><p className={`cell-situation situation-${focusedAlert.proximity.toLowerCase()}`}>{userLocation ? `Seguimiento ${focusedCell.cellId}: ${cellSituation}` : cellSituation}</p>{focusedAlert.distanceToTargetKm !== null && <p className="distance-note">Distancia estimada del núcleo: {focusedAlert.distanceToTargetKm.toFixed(1)} km</p>}<div className="projection-row">{focusedAlert.projection.positions.map((position) => <div key={position.minutes}><small>+{position.minutes} min</small><b>{position.center.lat.toFixed(2)}°, {position.center.lon.toFixed(2)}°</b><span>±{Math.round(position.radiusKm)} km</span></div>)}</div><div className="confidence-row"><span>Confianza del seguimiento</span><b>{focusedAlert.confidence === 'HIGH' ? 'Alta' : focusedAlert.confidence === 'MEDIUM' ? 'Media' : 'Baja'}</b></div></> : !userLocation && <p className="muted">Activa tu ubicación para ver si una tormenta se acerca a tu zona.</p>}
+          <div className="section-heading"><div><p className="eyebrow">ALERTA 1 · APROXIMACIÓN</p><h2>{focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta en trayectoria a tu zona' : 'Seguimiento de tormentas'}</h2></div><span className={`risk-badge ${focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'risk-high' : 'risk-none'}`}>{focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA'}</span></div>
+          {!isLive && <p className="historical-note">Lectura retrospectiva del frame {selectedIndex + 1}/{processed.length}; no activa sonidos. <button type="button" onClick={goLive}>IR A ACTUAL</button></p>}
+          {userLocation && <p className={`situation ${directPointRisk !== 'NONE' ? 'situation-over_area' : 'situation-unknown'}`}>{pointObservation}<small className="observation-time">Reflectividad puntual · {activeTime}</small></p>}
+          {focusedAlert && focusedCell ? <><p className={`cell-situation situation-${focusedAlert.proximity.toLowerCase()}`}>{!isLive && 'Histórico · '}{userLocation ? `Seguimiento ${focusedCell.cellId}: ${cellSituation}` : cellSituation}</p>{focusedAlert.distanceToTargetKm !== null && <p className="distance-note">Distancia estimada del núcleo: {focusedAlert.distanceToTargetKm.toFixed(1)} km</p>}<div className="projection-row">{focusedAlert.projection.positions.map((position) => <div key={position.minutes}><small>+{position.minutes} min</small><b>{position.center.lat.toFixed(2)}°, {position.center.lon.toFixed(2)}°</b><span>±{Math.round(position.radiusKm)} km</span></div>)}</div><div className="confidence-row"><span>Confianza del seguimiento</span><b>{focusedAlert.confidence === 'HIGH' ? 'Alta' : focusedAlert.confidence === 'MEDIUM' ? 'Media' : 'Baja'}</b></div></> : !userLocation && <p className="muted">Activa tu ubicación para ver si una tormenta se acerca a tu zona.</p>}
+          {userLocation && !focusedAlert && <p className="muted">{!isLive ? 'Vuelve a la imagen actual para consultar la aproximación.' : !snapshot.isDataFreshForAlerts ? 'Sin datos recientes para evaluar una aproximación.' : 'No hay celdas detectadas que se proyecten hacia tu zona en los próximos 45 minutos.'}</p>}
+          <p className="muted">La trayectoria es una estimación lineal, no un pronóstico garantizado.</p>
+        </section>
+        <section className="panel-card hail-card">
+          <div className="section-heading"><div><p className="eyebrow">ALERTA 2 · POTENCIAL GRANICERO</p><h2>Señal de reflectividad alta</h2></div><span className={`risk-badge ${hailCandidate ? 'risk-critical' : hailInsufficient ? 'risk-moderate' : 'risk-none'}`}>{hailCandidate ? 'POTENCIAL' : hailInsufficient ? 'VIGILANCIA' : 'SIN SEÑAL'}</span></div>
+          {!userLocation ? <p className="muted">Marca tu ubicación para saber si una celda con señal de potencial granicero podría afectar tu zona.</p>
+            : !snapshot.isDataFreshForAlerts ? <p className="muted">Sin datos recientes: no se puede evaluar una señal actual de potencial granicero.</p>
+              : hailCandidate && hailCell ? <><p className="hail-message"><b>{hailCandidate.cellId}</b>: núcleo de {hailCell.currentCore.maxDbz} dBZ, detectado en {hailCell.history.length} cuadros. {hailCandidate.proximity === 'OVER_AREA' ? 'La celda está sobre tu zona.' : hailCandidate.proximity === 'APPROACHING' ? `Se proyecta hacia tu zona${hailCandidate.etaMinutes !== null ? ` en ~${hailCandidate.etaMinutes} min` : ''}.` : `Está a ${Math.round(hailCandidate.distanceToTargetKm ?? 0)} km de tu zona.`}</p><p className="muted">Indicio de potencial granicero por reflectividad persistente ≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ. El radar no confirma que esté cayendo granizo.</p>{!isLive && <small className="observation-time">Lectura retrospectiva; sin notificación sonora.</small>}</>
+                : hailInsufficient && hailInsufficientCell ? <p className="hail-message">La celda {hailInsufficient.cellId} alcanzó {hailInsufficientCell.currentCore.maxDbz} dBZ, pero aún faltan observaciones o confianza para valorar si persiste la señal.</p>
+                  : <p className="muted">{!isLive ? 'En este cuadro histórico no se detecta una señal persistente de reflectividad ' : 'No se detecta una señal persistente de reflectividad '}≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ en celdas próximas que se acerquen a tu zona.</p>}
         </section>
         <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Requiere habilitación del navegador</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
       </aside>

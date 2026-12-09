@@ -1,6 +1,6 @@
 # PROJECT_STATUS — Mendoza Radar Alert
 
-**Última actualización:** 2026-12-08 (America/Argentina/Mendoza)  
+**Última actualización:** 2026-12-09 (America/Argentina/Mendoza)  
 **Fase actual:** Fase 7 — Fixtures reales, Tests E2E y Documentación final (**IMPLEMENTADA**)
 
 ---
@@ -14,7 +14,7 @@
 | **Fase 2** | Georreferenciación (`Geography`) | **APROBADA** | `EPSG:3857` + Haversine + validación cruzada GLM, 7/7 tests propios. |
 | **Fase 3** | Procesamiento de Imágenes (`ImageProcessor` + Web Worker) | **APROBADA** | `ReflectivityPalette.ts`, `ClutterMask.ts`, `ImageProcessor.ts`, Web Worker + cache `processed_frames`, 5/5 tests propios. |
 | **Fase 4** | Tracking de Celdas (`CellTracker`) | **APROBADA** | Asociación multi-criterio, `SPLIT`/`MERGE`/`COASTED`/`DISSIPATED`, cinemática por `dt` real y confianza degradable. 6/6 tests propios (30/30 acumulados). |
-| **Fase 5** | Proyección y Motor de Alertas (`AlertEngine`) | **IMPLEMENTADA** | Proyección 15/30/45 min, tolerancia no probabilística, riesgo separado de proximidad del usuario, clasificación `OVER_AREA`/`APPROACHING`/`RECEDING` y ETA estimada. |
+| **Fase 5** | Proyección y Motor de Alertas (`AlertEngine`) | **IMPLEMENTADA** | Avisos diferenciados de aproximación y señal de potencial granicero; proyección 15/30/45 min y cooldown por celda/categoría. Umbrales de granizo requieren validación meteorológica local. |
 | **Fase 6** | Interfaz PWA Mobile-First | **IMPLEMENTADA** | Mapa con vista persistente, ubicación por permiso o punto manual, secuencia de 18 imágenes, controles de reproducción y alertas sonoras solo en vivo. |
 | **Fase 7** | Fixtures reales, Tests E2E (Playwright) y Documentación final | **IMPLEMENTADA** | Fixtures reales en el pipeline; E2E Chromium verifica ingesta, ubicación, zoom persistente, animación, alertas y layout mobile. |
 
@@ -36,6 +36,9 @@
 
 ## Mejoras posteriores a Fase 7
 
+- La tarjeta de aproximación avisa cuando una celda se desplaza hacia el punto elegido dentro de 60 km, aun si no entra al radio de impacto proyectado en 45 min. Una celda que se aleja no dispara aproximación.
+- La tarjeta de potencial granicero indica núcleos persistentes ≥55 dBZ (2 cuadros, confianza media o alta) cerca de la ubicación. Es una señal para tomar precauciones; el radar de reflectividad no confirma granizo.
+- El cooldown del sonido se controla de forma independiente para aproximación y potencial granicero.
 - Geolocalización solo bajo acción explícita; se usa durante la sesión y no se persiste.
 - El radio inicial de impacto de 10 km y la ETA son estimaciones configurables, no umbrales meteorológicos validados.
 - Historial limitado a los 18 frames retenidos (hasta unos 36 minutos según cadencia y disponibilidad); el tiempo real cubierto se calcula con timestamps reales.

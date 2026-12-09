@@ -1,5 +1,12 @@
 # Changelog
 
+## Ajuste de alertas de aproximación y granizo (2026-12-09)
+### Cambiado
+- Se muestran por separado el aviso de aproximación y la señal de potencial granicero.
+- La aproximación puede avisarse cuando la trayectoria va hacia el usuario dentro del radio de seguimiento de 60 km, aunque todavía no alcance el radio de impacto.
+- Se muestra una señal de potencial granicero ante núcleos persistentes de 55 dBZ o más, con al menos dos observaciones y confianza media. Es un indicio de reflectividad; no confirma granizo.
+- Los tonos de aproximación y potencial granicero aplican cooldown independiente por celda y categoría.
+
 ## [0.1.0] — Fase 1 (2026-12-08)
 ### Agregado
 - Investigación técnica empírica y documentación de la fuente oficial en `docs/DATA_SOURCE.md`.

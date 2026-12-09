@@ -58,13 +58,13 @@ La primera versión funciona íntegramente en el navegador como una Progressive 
 ### Módulo `AlertEngine` (Fase 5)
 
 - `src/services/alerts/TrajectoryProjector.ts`: Proyecta la posición de la celda a 15/30/45 minutos y entrega un radio configurable de tolerancia que crece con el horizonte y se amplía ante menor confianza o cuadros perdidos. El radio no expresa probabilidad estadística.
-- `src/services/alerts/AlertEngine.ts`: Separa nivel de riesgo dBZ de proximidad a un punto objetivo. Acepta ubicación y precisión estimada; clasifica `OVER_AREA`, `APPROACHING`, `RECEDING`, `NEARBY`, `OUTSIDE` o `UNKNOWN`, estima ETA de entrada al radio de impacto y bloquea proximidad con datos vencidos. El radio inicial de impacto es configurable y no está validado meteorológicamente.
+- `src/services/alerts/AlertEngine.ts`: Separa el aviso de aproximación del indicio de potencial granicero. La aproximación considera dirección y trayectoria dentro del radio de seguimiento (60 km por defecto), da ETA estimada y no avisa por mera cercanía si la celda se aleja. El indicio de potencial granicero requiere reflectividad de núcleo ≥55 dBZ en al menos dos observaciones y confianza media; es una señal basada en radar, no confirmación de granizo ni umbral calibrado localmente. Los dos tipos tienen cooldown separado por celda. Datos vencidos bloquean ambas alertas.
 - `SoundAlertPlayer.ts` ofrece un tono Web Audio tras interacción del usuario. `ExternalNotifiers.ts` incluye adaptadores HTTP genérico y ntfy; Telegram/Web Push requieren un backend seguro y no se envían credenciales desde el cliente.
 - Valores de partida (35/45/60 dBZ, 100 km, crecimiento de tolerancia 8 km/h) son configurables y requieren calibración meteorológica.
 
 ### Interfaz PWA (Fase 6)
 
-- `src/app/App.tsx` integra la ingesta, procesa hasta 18 frames retenidos con `ImageProcessorClient`, reconstruye el tracking para el frame seleccionado y presenta las alertas/proyecciones. El usuario puede reproducir/pausar el historial a distintas velocidades; los sonidos solo se evalúan en el frame en vivo.
+- `src/app/App.tsx` integra la ingesta, procesa hasta 18 frames retenidos con `ImageProcessorClient`, reconstruye el tracking para el frame seleccionado y presenta en tarjetas separadas la aproximación a la ubicación y la señal de potencial granicero en celdas próximas. El usuario puede reproducir/pausar el historial a distintas velocidades; las alertas actuales y los sonidos solo se evalúan en vivo.
 - Leaflet mantiene una única instancia de mapa al cambiar de frame. Muestra el PNG sobre teselas estándar de OpenStreetMap con filtro CSS oscuro, los centros de celdas, el origen del radar y la ubicación/precisión del usuario. Geolocalización solo se solicita al pulsar; ubicación manual disponible en mapa; no se persiste.
 - La PWA se genera con `vite-plugin-pwa` (manifest instalable y service worker de precache para el shell). La disponibilidad de frames nuevos sigue dependiendo del proxy de radar accesible desde el hosting.
 
