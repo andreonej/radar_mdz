@@ -127,10 +127,11 @@ export function App() {
   const [locationMessage, setLocationMessage] = useState('La ubicación solo se consulta cuando pulsas el botón.');
   const [isLocating, setIsLocating] = useState(false);
   const [pickLocation, setPickLocation] = useState(false);
-  const [sheetLevel, setSheetLevel] = useState<0 | 1 | 2>(0);
+  const [sheetLevel, setSheetLevel] = useState<-1 | 0 | 1 | 2>(-1);
   const [showAllCells, setShowAllCells] = useState(false);
   const [centerVersion, setCenterVersion] = useState(0);
   const sheetStartY = useRef<number | null>(null);
+  const sheetDragged = useRef(false);
 
   useEffect(() => {
     const unsub = ingestion.subscribe((next) => {
@@ -329,25 +330,29 @@ export function App() {
     if (heroTone !== previousHeroTone.current && (heroTone === 'warn' || heroTone === 'danger') && snapshot.isDataFreshForAlerts && isLive && userLocation && typeof navigator.vibrate === 'function') navigator.vibrate(80);
     previousHeroTone.current = heroTone;
   }, [heroTone, snapshot.isDataFreshForAlerts, isLive, userLocation]);
-  const onSheetPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => { sheetStartY.current = event.clientY; event.currentTarget.setPointerCapture(event.pointerId); };
-  const onSheetPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const onSheetPointerDown = (event: ReactPointerEvent<HTMLElement>) => { sheetDragged.current = false; sheetStartY.current = event.clientY; event.currentTarget.setPointerCapture(event.pointerId); };
+  const onSheetPointerUp = (event: ReactPointerEvent<HTMLElement>) => {
     if (sheetStartY.current === null) return;
     const delta = event.clientY - sheetStartY.current;
-    if (Math.abs(delta) > 28) setSheetLevel((level) => delta < 0 ? Math.min(2, level + 1) as 0 | 1 | 2 : Math.max(0, level - 1) as 0 | 1 | 2);
-    else setSheetLevel((level) => (level + 1) % 3 as 0 | 1 | 2);
+    if (Math.abs(delta) > 28) {
+      sheetDragged.current = true;
+      setSheetLevel((level) => delta < 0 ? Math.min(2, Math.max(0, level + 1)) as 0 | 1 | 2 : level === 0 ? -1 : Math.max(0, level - 1) as 0 | 1 | 2);
+    }
     sheetStartY.current = null;
   };
+  const closeDetails = () => setSheetLevel(-1);
 
   return <main className="app-shell">
     <header className="topbar">
       <a className="brand" href="#"><span className="brand-mark">⌁</span><span><strong>Mendoza Radar</strong><small>MONITOREO METEOROLÓGICO</small></span></a>
-      <div className="top-actions"><span className={`status-pill ${STATUS_CLASS[snapshot.status]}`}><i />{snapshot.latestFrame ? `${STATUS_LABEL[snapshot.status]} · ${Math.round(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))} min` : STATUS_LABEL[snapshot.status]}</span>{installPrompt && <button className="button button-quiet" onClick={() => void installApp()}>Instalar app</button>}<button className="button button-quiet refresh" onClick={() => void ingestion.pollOnce()} disabled={snapshot.isPolling} aria-label="Actualizar radar">{snapshot.isPolling ? 'Actualizando…' : '↻ Actualizar'}</button></div>
+      <div className="top-actions"><span className={`status-pill ${STATUS_CLASS[snapshot.status]}`}><i />{snapshot.latestFrame ? `${STATUS_LABEL[snapshot.status]} · ${Math.round(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))} min` : STATUS_LABEL[snapshot.status]}</span>{installPrompt && <button className="button button-quiet install-button" onClick={() => void installApp()}>Instalar app</button>}<button className="button button-quiet refresh" onClick={() => void ingestion.pollOnce()} disabled={snapshot.isPolling} aria-label="Actualizar radar">{snapshot.isPolling ? 'Actualizando…' : '↻ Actualizar'}</button></div>
     </header>
     <section className="hero-card" data-tone={heroTone} aria-live="polite">
       <div className="hero-copy"><p className="eyebrow">RADAR DCC · MENDOZA</p><h1>{heroTitle}</h1><p>{heroDetails}</p></div>
       {!userLocation && <button type="button" className="button hero-weather" onClick={locateMe} disabled={isLocating}>{isLocating ? 'Buscando…' : '◎ Ubicarme'}</button>}
       {hailCandidate && <span className="risk-badge risk-critical">❄ Potencial granizo</span>}
     </section>
+    {sheetLevel === -1 && <button type="button" className="info-fab" onClick={() => setSheetLevel(1)} aria-label="Abrir información del radar"><span aria-hidden="true">☰</span><b>Detalles</b></button>}
     <section className="dashboard">
       <div className="map-panel">
         <div className="map-heading"><div><p className="eyebrow">RADAR DCC · MENDOZA</p><h1>Reflectividad <span>dBZ</span></h1></div><div className="frame-time"><span className="live-dot" />{activeTime}<small>{snapshot.latestFrame ? `Último dato ${formatAgeLabelEs(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))}` : 'Sin imágenes disponibles'}</small></div></div>
@@ -355,15 +360,15 @@ export function App() {
         {userLocation && <button className="center-button" type="button" onClick={() => setCenterVersion((version) => version + 1)} aria-label="Centrar mapa en mi ubicación">◎ <span>Centrar</span></button>}
         <div className="map-legend"><span><i className="legend-echo" />Ecos de precipitación</span><span><i className="legend-cell" />Núcleo identificado</span><span className="legend-scale"><i /><i /><i /><i /><i /><small>10 — 60+ dBZ</small></span></div>
         <div className="timeline">
-          <div className="timeline-label"><span>SECUENCIA · {isLive ? 'EN VIVO' : isPlaying ? 'REPRODUCIENDO HISTORIAL' : 'HISTÓRICO'}</span><span className="timeline-current">{activeTime}</span><span>{processed.length ? `${selectedIndex + 1} / ${processed.length}` : 'Cargando cuadros…'}</span></div>
+          <div className="timeline-label"><span>{isLive ? 'EN VIVO' : isPlaying ? 'REPRODUCIENDO' : 'HISTÓRICO'}</span><span className="timeline-current">{activeFrame ? activeTime : '—'}</span><span>{processed.length ? `${selectedIndex + 1} / ${processed.length}` : '— / —'}</span></div>
           <input aria-label="Seleccionar imagen de radar" type="range" min="0" max={Math.max(0, processed.length - 1)} value={Math.max(0, selectedIndex)} onChange={(event) => seekFrame(Number(event.target.value))} disabled={processed.length < 2} />
           <div className="timeline-times"><span>{processed[0] ? formatMendozaClock(new Date(processed[0].timestampUtc), defaultRadarConfig.localTimezone) : '—'}</span><span>{processed.at(-1) ? formatMendozaClock(new Date(processed.at(-1)!.timestampUtc), defaultRadarConfig.localTimezone) : '—'}</span></div>
           <div className="playback-controls"><button type="button" className="play-button" onClick={togglePlayback} disabled={processed.length < 2}>{isPlaying ? 'Ⅱ Pausar' : '▶ Reproducir'}</button><label>Velocidad <select aria-label="Velocidad de animación" value={playbackRate} onChange={(event) => setPlaybackRate(Number(event.target.value))}><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option></select></label><button type="button" className="live-button" onClick={goLive} disabled={isLive && !isPlaying}>IR A ACTUAL</button><small>{processed.length} imágenes · {historyMinutes} min cubiertos</small></div>
           {!isLive && <p className="historical-note">Estás viendo historial. Las alertas sonoras están pausadas.</p>}
         </div>
       </div>
-      <aside className={`side-panel ${sheetLevel === 1 ? 'sheet-medium' : sheetLevel === 2 ? 'sheet-expanded' : ''}`}>
-        <div className="sheet-handle" role="button" tabIndex={0} aria-label="Cambiar altura del panel" onPointerDown={onSheetPointerDown} onPointerUp={onSheetPointerUp} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSheetLevel((level) => (level + 1) % 3 as 0 | 1 | 2); }}><i /></div>
+      <aside className={`side-panel ${sheetLevel === -1 ? 'sheet-closed' : sheetLevel === 0 ? 'sheet-peek' : sheetLevel === 1 ? 'sheet-medium' : 'sheet-expanded'}`}>
+        <div className="sheet-handle"><button type="button" className="sheet-handle-button" aria-label="Cambiar altura del panel de información" onPointerDown={onSheetPointerDown} onPointerUp={onSheetPointerUp} onClick={() => { if (sheetDragged.current) { sheetDragged.current = false; return; } setSheetLevel((level) => level < 0 ? 0 : level === 2 ? -1 : (level + 1) as 0 | 1 | 2); }}><i /></button><button type="button" className="sheet-close" onClick={closeDetails} aria-label="Cerrar información">×</button></div>
         <section className="panel-card peek-summary"><b>{heroTitle}</b>{hailCandidate && <span className="risk-badge risk-critical">❄ Granizo</span>}<small>{heroDetails}</small></section>
         <section className="panel-card operational"><div className="card-title"><div><p className="eyebrow">ESTADO DEL SERVICIO</p><h2>{STATUS_LABEL[snapshot.status]}</h2></div><span className={`status-icon ${STATUS_CLASS[snapshot.status]}`}>{snapshot.status === 'ONLINE' ? '✓' : '!'}</span></div><p className="muted">{snapshot.statusMessage}</p><div className="operational-meta"><span>Actualizado <b>{latestLabel}</b></span><span>Almacenados <b>{snapshot.storedFrameCount} cuadros</b></span></div>{snapshot.lastError && <p className="inline-error">{snapshot.lastError}</p>}</section>
         <section className="panel-card location-card">
@@ -393,6 +398,7 @@ export function App() {
                   : <p className="muted">{!isLive ? 'En este cuadro histórico no se detecta una señal persistente de reflectividad ' : 'No se detecta una señal persistente de reflectividad '}≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ en celdas próximas que se acerquen a tu zona.</p>}
         </section>
         {ENABLE_WEATHER_WIDGETS && <section className="panel-card weather-slot" aria-label="Métricas meteorológicas"><h2>Pronóstico y condiciones</h2><div className="weather-hours"><b>Pronóstico por hora</b><div /></div><div className="weather-metrics"><b>Viento</b><b>Humedad</b><b>Presión</b><b>Punto de rocío</b></div></section>}
+        {installPrompt && <button type="button" className="button panel-install" onClick={() => void installApp()}>Instalar app</button>}
         <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Requiere habilitación del navegador</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
         <footer className="panel-card sheet-source"><b>Fuente: Dirección de Contingencias Climáticas de Mendoza</b><span>Las trayectorias son estimaciones lineales; no son pronósticos oficiales.</span></footer>
       </aside>
