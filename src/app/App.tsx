@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { defaultRadarConfig } from '../config/radarConfig';
-import { DEFAULT_RADAR_BOUNDS, type GeoPoint } from '../services/geography';
+import { calculateDistanceKm, DEFAULT_RADAR_BOUNDS, type GeoPoint } from '../services/geography';
 import { ImageProcessorClient } from '../services/processor/ImageProcessorClient';
 import type { ProcessedRadarFrame } from '../services/processor/ImageProcessor';
 import { AlertEngine, DEFAULT_ALERT_CONFIG, SoundAlertPlayer, type CellAlert } from '../services/alerts';
@@ -15,15 +15,17 @@ import { formatMendozaClock, formatAgeLabelEs, getAgeMinutes } from '../utils/ti
 const STATUS_LABEL: Record<RadarOperationalStatus, string> = { ONLINE: 'En vivo', DELAYED: 'Con demora', OFFLINE: 'Sin datos', ERROR: 'Error de conexión' };
 const STATUS_CLASS: Record<RadarOperationalStatus, string> = { ONLINE: 'status-online', DELAYED: 'status-delayed', OFFLINE: 'status-offline', ERROR: 'status-error' };
 const radarOrigin: GeoPoint = { lat: -34, lon: -68 };
+const ENABLE_WEATHER_WIDGETS = false;
 
 interface UserLocation { point: GeoPoint; accuracyMeters: number; source: 'gps' | 'manual'; }
 interface LocationReflectivity { frameId: string; status: 'loading' | 'sampled' | 'error'; dbz: number | null; }
 
-function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pickLocation, onMapPick }: { imageUrl: string | null; cells: ReturnType<typeof trackCellSequence>[number]['activeCells']; selectedCellId: string | null; onSelect: (id: string) => void; userLocation: UserLocation | null; pickLocation: boolean; onMapPick: (point: GeoPoint) => void }) {
+function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pickLocation, onMapPick, projection, projectionStart, centerVersion }: { imageUrl: string | null; cells: ReturnType<typeof trackCellSequence>[number]['activeCells']; selectedCellId: string | null; onSelect: (id: string) => void; userLocation: UserLocation | null; pickLocation: boolean; onMapPick: (point: GeoPoint) => void; projection: CellAlert['projection'] | null; projectionStart: GeoPoint | null; centerVersion: number }) {
   const mapRef = useRef<L.Map | null>(null);
   const overlayRef = useRef<L.ImageOverlay | null>(null);
   const cellsLayerRef = useRef<L.LayerGroup | null>(null);
   const locationLayerRef = useRef<L.LayerGroup | null>(null);
+  const projectionLayerRef = useRef<L.LayerGroup | null>(null);
 
   useEffect(() => {
     const node = document.getElementById('radar-map');
@@ -35,8 +37,9 @@ function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pic
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors', maxZoom: 19, maxNativeZoom: 19 }).addTo(map);
     cellsLayerRef.current = L.layerGroup().addTo(map);
     locationLayerRef.current = L.layerGroup().addTo(map);
+    projectionLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
-    return () => { map.remove(); mapRef.current = null; overlayRef.current = null; cellsLayerRef.current = null; locationLayerRef.current = null; };
+    return () => { map.remove(); mapRef.current = null; overlayRef.current = null; cellsLayerRef.current = null; locationLayerRef.current = null; projectionLayerRef.current = null; };
   }, []);
 
   useEffect(() => {
@@ -53,7 +56,7 @@ function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pic
     layer.clearLayers();
     for (const cell of cells) {
       const selected = cell.cellId === selectedCellId;
-      L.circleMarker([cell.positionGeo.lat, cell.positionGeo.lon], { radius: selected ? 9 : 6, color: selected ? '#fbbf24' : '#7dd3fc', fillColor: selected ? '#f59e0b' : '#0ea5e9', fillOpacity: 0.9, weight: 2 })
+      L.circleMarker([cell.positionGeo.lat, cell.positionGeo.lon], { radius: selected ? 10 : 6, color: selected ? '#fbbf24' : '#7dd3fc', fillColor: selected ? '#f59e0b' : '#0ea5e9', fillOpacity: selected ? 1 : 0.62, weight: selected ? 3 : 2 })
         .bindTooltip(`${cell.currentCore.maxDbz} dBZ`, { direction: 'top' }).on('click', () => onSelect(cell.cellId)).addTo(layer);
     }
     L.circleMarker([radarOrigin.lat, radarOrigin.lon], { radius: 4, color: '#fff', fillColor: '#fff', fillOpacity: 1, weight: 1 }).bindTooltip('Radar DCC').addTo(layer);
@@ -66,10 +69,26 @@ function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pic
     if (!userLocation) return;
     const { point, accuracyMeters, source } = userLocation;
     mapRef.current?.panTo([point.lat, point.lon], { animate: true });
+    for (const radiusKm of [10, 25, 50]) L.circle([point.lat, point.lon], { radius: radiusKm * 1000, color: '#c4b5fd', fillColor: '#a78bfa', fillOpacity: 0.015, opacity: 0.34, weight: 1, dashArray: '3 8', interactive: false }).bindTooltip(`${radiusKm} km`, { permanent: true, direction: 'center', className: 'range-label' }).addTo(layer);
     if (accuracyMeters > 0) L.circle([point.lat, point.lon], { radius: accuracyMeters, color: '#f472b6', fillColor: '#f472b6', fillOpacity: 0.08, weight: 1, dashArray: '4 5' }).addTo(layer);
     L.circleMarker([point.lat, point.lon], { radius: 8, color: '#fff', fillColor: '#ec4899', fillOpacity: 1, weight: 2 })
       .bindTooltip(source === 'gps' ? 'Tu ubicación' : 'Punto elegido', { direction: 'top' }).addTo(layer);
   }, [userLocation]);
+
+  useEffect(() => {
+    const layer = projectionLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!projection) return;
+    const points = [...(projectionStart ? [L.latLng(projectionStart.lat, projectionStart.lon)] : []), ...projection.positions.map((position) => L.latLng(position.center.lat, position.center.lon))];
+    L.polyline(points, { color: '#c4b5fd', weight: 2, opacity: 0.78, dashArray: '7 8', interactive: false }).addTo(layer);
+    for (const position of projection.positions) L.circleMarker([position.center.lat, position.center.lon], { radius: 7, color: '#f5f3ff', weight: 2, fillColor: '#8b7cf6', fillOpacity: 1 }).bindTooltip(`+${position.minutes} min`, { permanent: true, direction: 'top', className: 'projection-label' }).addTo(layer);
+    if (userLocation && points.length) L.polyline([points.at(-1)!, [userLocation.point.lat, userLocation.point.lon]], { color: '#fbbf24', weight: 1, opacity: 0.4, dashArray: '3 7', interactive: false }).addTo(layer);
+  }, [projection, projectionStart, userLocation]);
+
+  useEffect(() => {
+    if (userLocation) mapRef.current?.panTo([userLocation.point.lat, userLocation.point.lon], { animate: true });
+  }, [centerVersion, userLocation]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -108,6 +127,10 @@ export function App() {
   const [locationMessage, setLocationMessage] = useState('La ubicación solo se consulta cuando pulsas el botón.');
   const [isLocating, setIsLocating] = useState(false);
   const [pickLocation, setPickLocation] = useState(false);
+  const [sheetLevel, setSheetLevel] = useState<0 | 1 | 2>(0);
+  const [showAllCells, setShowAllCells] = useState(false);
+  const [centerVersion, setCenterVersion] = useState(0);
+  const sheetStartY = useRef<number | null>(null);
 
   useEffect(() => {
     const unsub = ingestion.subscribe((next) => {
@@ -163,6 +186,15 @@ export function App() {
     ? [...alerts].sort((a, b) => proximityOrder[a.proximity] - proximityOrder[b.proximity] || alertEngine.getRiskRank(b.risk) - alertEngine.getRiskRank(a.risk) || (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? selectedCellAlert
     : selectedCellAlert;
   const focusedCell = tracks.find((cell) => cell.cellId === focusedAlert?.cellId) ?? selectedCell;
+  const relevantCells = [...tracks].sort((a, b) => {
+    if (!userLocation) return b.currentCore.maxDbz - a.currentCore.maxDbz || b.currentCore.areaKm2 - a.currentCore.areaKm2;
+    const alertA = alerts.find((alert) => alert.cellId === a.cellId);
+    const alertB = alerts.find((alert) => alert.cellId === b.cellId);
+    return (proximityOrder[alertA?.proximity ?? 'UNKNOWN'] - proximityOrder[alertB?.proximity ?? 'UNKNOWN'])
+      || ((alertA?.movement === 'APPROACHING' ? 0 : 1) - (alertB?.movement === 'APPROACHING' ? 0 : 1))
+      || ((alertA?.distanceToTargetKm ?? Infinity) - (alertB?.distanceToTargetKm ?? Infinity))
+      || (b.currentCore.maxDbz - a.currentCore.maxDbz);
+  });
   const hailCandidate = userLocation ? alerts
     .filter((alert) => alert.hailSignal === 'POTENTIAL' && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING' || (alert.proximity === 'NEARBY' && alert.movement !== 'RECEDING')))
     .sort((a, b) => (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? null : null;
@@ -289,25 +321,50 @@ export function App() {
               : `Eco débil de ${sampledDbz} dBZ en tu punto; debajo del umbral inicial de ${DEFAULT_ALERT_CONFIG.minDbz} dBZ. Los núcleos seguidos se identifican desde 45 dBZ.`
         : 'Sin eco detectable en el píxel exacto de tu ubicación.';
 
+  const heroTone = !userLocation || !isLive ? 'neutral' : !snapshot.isDataFreshForAlerts ? 'neutral' : focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'danger' : focusedAlert?.proximity === 'NEARBY' ? 'warn' : 'safe';
+  const heroTitle = !isLive ? 'Revisando radar histórico' : !userLocation ? 'Activá tu ubicación' : !snapshot.isDataFreshForAlerts ? 'Esperando datos recientes' : focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta sobre tu zona' : focusedAlert?.proximity === 'APPROACHING' ? focusedAlert.etaMinutes === null ? 'Tormenta se aproxima' : `Llega en ~${focusedAlert.etaMinutes} min` : focusedAlert?.proximity === 'NEARBY' ? `Celda a ${Math.round(focusedAlert.distanceToTargetKm ?? 0)} km` : 'Todo tranquilo';
+  const heroDetails = focusedCell ? `${focusedCell.currentCore.maxDbz} dBZ · ${focusedCell.directionLabel}${focusedCell.speedKmH === null ? '' : ` a ${Math.round(focusedCell.speedKmH)} km/h`}` : snapshot.statusMessage;
+  const previousHeroTone = useRef(heroTone);
+  useEffect(() => {
+    if (heroTone !== previousHeroTone.current && (heroTone === 'warn' || heroTone === 'danger') && snapshot.isDataFreshForAlerts && isLive && userLocation && typeof navigator.vibrate === 'function') navigator.vibrate(80);
+    previousHeroTone.current = heroTone;
+  }, [heroTone, snapshot.isDataFreshForAlerts, isLive, userLocation]);
+  const onSheetPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => { sheetStartY.current = event.clientY; event.currentTarget.setPointerCapture(event.pointerId); };
+  const onSheetPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (sheetStartY.current === null) return;
+    const delta = event.clientY - sheetStartY.current;
+    if (Math.abs(delta) > 28) setSheetLevel((level) => delta < 0 ? Math.min(2, level + 1) as 0 | 1 | 2 : Math.max(0, level - 1) as 0 | 1 | 2);
+    else setSheetLevel((level) => (level + 1) % 3 as 0 | 1 | 2);
+    sheetStartY.current = null;
+  };
+
   return <main className="app-shell">
     <header className="topbar">
       <a className="brand" href="#"><span className="brand-mark">⌁</span><span><strong>Mendoza Radar</strong><small>MONITOREO METEOROLÓGICO</small></span></a>
-      <div className="top-actions"><span className={`status-pill ${STATUS_CLASS[snapshot.status]}`}><i />{STATUS_LABEL[snapshot.status]}</span>{installPrompt && <button className="button button-quiet" onClick={() => void installApp()}>Instalar app</button>}<button className="button button-quiet refresh" onClick={() => void ingestion.pollOnce()} disabled={snapshot.isPolling} aria-label="Actualizar radar">{snapshot.isPolling ? 'Actualizando…' : '↻ Actualizar'}</button></div>
+      <div className="top-actions"><span className={`status-pill ${STATUS_CLASS[snapshot.status]}`}><i />{snapshot.latestFrame ? `${STATUS_LABEL[snapshot.status]} · ${Math.round(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))} min` : STATUS_LABEL[snapshot.status]}</span>{installPrompt && <button className="button button-quiet" onClick={() => void installApp()}>Instalar app</button>}<button className="button button-quiet refresh" onClick={() => void ingestion.pollOnce()} disabled={snapshot.isPolling} aria-label="Actualizar radar">{snapshot.isPolling ? 'Actualizando…' : '↻ Actualizar'}</button></div>
     </header>
+    <section className="hero-card" data-tone={heroTone} aria-live="polite">
+      <div className="hero-copy"><p className="eyebrow">RADAR DCC · MENDOZA</p><h1>{heroTitle}</h1><p>{heroDetails}</p></div>
+      {!userLocation && <button type="button" className="button hero-weather" onClick={locateMe} disabled={isLocating}>{isLocating ? 'Buscando…' : '◎ Ubicarme'}</button>}
+      {hailCandidate && <span className="risk-badge risk-critical">❄ Potencial granizo</span>}
+    </section>
     <section className="dashboard">
       <div className="map-panel">
         <div className="map-heading"><div><p className="eyebrow">RADAR DCC · MENDOZA</p><h1>Reflectividad <span>dBZ</span></h1></div><div className="frame-time"><span className="live-dot" />{activeTime}<small>{snapshot.latestFrame ? `Último dato ${formatAgeLabelEs(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))}` : 'Sin imágenes disponibles'}</small></div></div>
-        <RadarMap imageUrl={previewUrl} cells={tracks} selectedCellId={selectedCell?.cellId ?? null} onSelect={selectCell} userLocation={userLocation} pickLocation={pickLocation} onMapPick={handleMapPick} />
+        <RadarMap imageUrl={previewUrl} cells={tracks} selectedCellId={focusedCell?.cellId ?? selectedCell?.cellId ?? null} onSelect={selectCell} userLocation={userLocation} pickLocation={pickLocation} onMapPick={handleMapPick} projection={focusedAlert?.projection ?? null} projectionStart={focusedCell?.positionGeo ?? null} centerVersion={centerVersion} />
+        {userLocation && <button className="center-button" type="button" onClick={() => setCenterVersion((version) => version + 1)} aria-label="Centrar mapa en mi ubicación">◎ <span>Centrar</span></button>}
         <div className="map-legend"><span><i className="legend-echo" />Ecos de precipitación</span><span><i className="legend-cell" />Núcleo identificado</span><span className="legend-scale"><i /><i /><i /><i /><i /><small>10 — 60+ dBZ</small></span></div>
         <div className="timeline">
-          <div className="timeline-label"><span>SECUENCIA · {isLive ? 'EN VIVO' : isPlaying ? 'REPRODUCIENDO HISTORIAL' : 'HISTÓRICO'}</span><span>{processed.length ? `${selectedIndex + 1} / ${processed.length}` : 'Cargando cuadros…'}</span></div>
+          <div className="timeline-label"><span>SECUENCIA · {isLive ? 'EN VIVO' : isPlaying ? 'REPRODUCIENDO HISTORIAL' : 'HISTÓRICO'}</span><span className="timeline-current">{activeTime}</span><span>{processed.length ? `${selectedIndex + 1} / ${processed.length}` : 'Cargando cuadros…'}</span></div>
           <input aria-label="Seleccionar imagen de radar" type="range" min="0" max={Math.max(0, processed.length - 1)} value={Math.max(0, selectedIndex)} onChange={(event) => seekFrame(Number(event.target.value))} disabled={processed.length < 2} />
           <div className="timeline-times"><span>{processed[0] ? formatMendozaClock(new Date(processed[0].timestampUtc), defaultRadarConfig.localTimezone) : '—'}</span><span>{processed.at(-1) ? formatMendozaClock(new Date(processed.at(-1)!.timestampUtc), defaultRadarConfig.localTimezone) : '—'}</span></div>
           <div className="playback-controls"><button type="button" className="play-button" onClick={togglePlayback} disabled={processed.length < 2}>{isPlaying ? 'Ⅱ Pausar' : '▶ Reproducir'}</button><label>Velocidad <select aria-label="Velocidad de animación" value={playbackRate} onChange={(event) => setPlaybackRate(Number(event.target.value))}><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option></select></label><button type="button" className="live-button" onClick={goLive} disabled={isLive && !isPlaying}>IR A ACTUAL</button><small>{processed.length} imágenes · {historyMinutes} min cubiertos</small></div>
           {!isLive && <p className="historical-note">Estás viendo historial. Las alertas sonoras están pausadas.</p>}
         </div>
       </div>
-      <aside className="side-panel">
+      <aside className={`side-panel ${sheetLevel === 1 ? 'sheet-medium' : sheetLevel === 2 ? 'sheet-expanded' : ''}`}>
+        <div className="sheet-handle" role="button" tabIndex={0} aria-label="Cambiar altura del panel" onPointerDown={onSheetPointerDown} onPointerUp={onSheetPointerUp} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') setSheetLevel((level) => (level + 1) % 3 as 0 | 1 | 2); }}><i /></div>
+        <section className="panel-card peek-summary"><b>{heroTitle}</b>{hailCandidate && <span className="risk-badge risk-critical">❄ Granizo</span>}<small>{heroDetails}</small></section>
         <section className="panel-card operational"><div className="card-title"><div><p className="eyebrow">ESTADO DEL SERVICIO</p><h2>{STATUS_LABEL[snapshot.status]}</h2></div><span className={`status-icon ${STATUS_CLASS[snapshot.status]}`}>{snapshot.status === 'ONLINE' ? '✓' : '!'}</span></div><p className="muted">{snapshot.statusMessage}</p><div className="operational-meta"><span>Actualizado <b>{latestLabel}</b></span><span>Almacenados <b>{snapshot.storedFrameCount} cuadros</b></span></div>{snapshot.lastError && <p className="inline-error">{snapshot.lastError}</p>}</section>
         <section className="panel-card location-card">
           <div className="section-heading"><div><p className="eyebrow">REFERENCIA PARA ALERTAS</p><h2>Tu ubicación</h2></div><span className={`location-dot ${userLocation ? 'located' : ''}`} /></div>
@@ -318,12 +375,12 @@ export function App() {
           {pickLocation && <p className="pick-hint">Pulsa sobre el mapa para fijar tu zona.</p>}
           <small className="privacy-note">La ubicación se mantiene solo en esta sesión; no se guarda ni se envía.</small>
         </section>
-        <section className="panel-card"><div className="section-heading"><div><p className="eyebrow">ANÁLISIS EN VIVO</p><h2>Celdas detectadas <span className="count">{tracks.length}</span></h2></div></div>{tracks.length === 0 ? <div className="empty-state"><span>◌</span><p>No hay núcleos activos en este cuadro.</p><small>La detección requiere ecos de reflectividad sostenidos.</small></div> : <div className="cell-list">{tracks.map((cell) => <button key={cell.cellId} className={`cell-row ${selectedCell?.cellId === cell.cellId ? 'selected' : ''}`} onClick={() => setSelectedCellId(cell.cellId)}><span className="cell-symbol">✳</span><span className="cell-info"><b>{cell.cellId.replace('_', ' ').toUpperCase()}</b><small>{cell.directionLabel} · {cell.speedKmH === null ? 'sin vector' : `${Math.round(cell.speedKmH)} km/h`}</small></span><span className="dbz-value">{cell.currentCore.maxDbz}<small>dBZ</small></span></button>)}</div>}</section>
+        <section className="panel-card cells-card"><div className="section-heading"><div><p className="eyebrow">ANÁLISIS EN VIVO</p><h2>Celdas detectadas <span className="count">{tracks.length}</span></h2></div></div>{tracks.length === 0 ? <div className="empty-state"><span>◌</span><p>No hay núcleos activos en este cuadro.</p><small>La detección requiere ecos de reflectividad sostenidos.</small></div> : <><div className="cell-list">{(showAllCells ? relevantCells : relevantCells.slice(0, 5)).map((cell) => <button key={cell.cellId} className={`cell-row ${selectedCell?.cellId === cell.cellId ? 'selected' : ''}`} onClick={() => setSelectedCellId(cell.cellId)}><span className="cell-symbol">✳</span><span className="cell-info"><b>{cell.cellId.replace('_', ' ').toUpperCase()}</b><small>{cell.directionLabel} · {cell.speedKmH === null ? 'sin vector' : `${Math.round(cell.speedKmH)} km/h`}</small></span><span className="dbz-value">{cell.currentCore.maxDbz}<small>dBZ</small></span></button>)}</div>{relevantCells.length > 5 && <button className="button all-cells" onClick={() => setShowAllCells((value) => !value)}>{showAllCells ? 'Ver menos' : 'Ver todas las celdas'}</button>}</>}</section>
         <section className="panel-card risk-card">
           <div className="section-heading"><div><p className="eyebrow">ALERTA 1 · APROXIMACIÓN</p><h2>{focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta en trayectoria a tu zona' : 'Seguimiento de tormentas'}</h2></div><span className={`risk-badge ${focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'risk-high' : 'risk-none'}`}>{focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA'}</span></div>
           {!isLive && <p className="historical-note">Lectura retrospectiva del frame {selectedIndex + 1}/{processed.length}; no activa sonidos. <button type="button" onClick={goLive}>IR A ACTUAL</button></p>}
           {userLocation && <p className={`situation ${directPointRisk !== 'NONE' ? 'situation-over_area' : 'situation-unknown'}`}>{pointObservation}<small className="observation-time">Reflectividad puntual · {activeTime}</small></p>}
-          {focusedAlert && focusedCell ? <><p className={`cell-situation situation-${focusedAlert.proximity.toLowerCase()}`}>{!isLive && 'Histórico · '}{userLocation ? `Seguimiento ${focusedCell.cellId}: ${cellSituation}` : cellSituation}</p>{focusedAlert.distanceToTargetKm !== null && <p className="distance-note">Distancia estimada del núcleo: {focusedAlert.distanceToTargetKm.toFixed(1)} km</p>}<div className="projection-row">{focusedAlert.projection.positions.map((position) => <div key={position.minutes}><small>+{position.minutes} min</small><b>{position.center.lat.toFixed(2)}°, {position.center.lon.toFixed(2)}°</b><span>±{Math.round(position.radiusKm)} km</span></div>)}</div><div className="confidence-row"><span>Confianza del seguimiento</span><b>{focusedAlert.confidence === 'HIGH' ? 'Alta' : focusedAlert.confidence === 'MEDIUM' ? 'Media' : 'Baja'}</b></div></> : !userLocation && <p className="muted">Activa tu ubicación para ver si una tormenta se acerca a tu zona.</p>}
+          {focusedAlert && focusedCell ? <><p className={`cell-situation situation-${focusedAlert.proximity.toLowerCase()}`}>{!isLive && 'Histórico · '}{userLocation ? `Seguimiento ${focusedCell.cellId}: ${cellSituation}` : cellSituation}</p>{focusedAlert.distanceToTargetKm !== null && <p className="distance-note">Distancia estimada del núcleo: {focusedAlert.distanceToTargetKm.toFixed(1)} km</p>}<div className="projection-row">{focusedAlert.projection.positions.map((position) => <div key={position.minutes}><small>+{position.minutes} min</small><b>{userLocation ? `${Math.max(0, calculateDistanceKm(position.center, userLocation.point) - position.radiusKm).toFixed(1)} km` : `${position.center.lat.toFixed(2)}°, ${position.center.lon.toFixed(2)}°`}</b><span>{userLocation ? 'distancia mín. estimada' : `±${Math.round(position.radiusKm)} km`}{userLocation ? ` · ±${Math.round(position.radiusKm)} km` : ''}</span></div>)}</div><div className="confidence-row"><span>Confianza del seguimiento</span><b>{focusedAlert.confidence === 'HIGH' ? 'Alta' : focusedAlert.confidence === 'MEDIUM' ? 'Media' : 'Baja'}</b></div></> : !userLocation && <p className="muted">Activa tu ubicación para ver si una tormenta se acerca a tu zona.</p>}
           {userLocation && !focusedAlert && <p className="muted">{!isLive ? 'Vuelve a la imagen actual para consultar la aproximación.' : !snapshot.isDataFreshForAlerts ? 'Sin datos recientes para evaluar una aproximación.' : 'No hay celdas detectadas que se proyecten hacia tu zona en los próximos 45 minutos.'}</p>}
           <p className="muted">La trayectoria es una estimación lineal, no un pronóstico garantizado.</p>
         </section>
@@ -335,7 +392,9 @@ export function App() {
                 : hailInsufficient && hailInsufficientCell ? <p className="hail-message">La celda {hailInsufficient.cellId} alcanzó {hailInsufficientCell.currentCore.maxDbz} dBZ, pero aún faltan observaciones o confianza para valorar si persiste la señal.</p>
                   : <p className="muted">{!isLive ? 'En este cuadro histórico no se detecta una señal persistente de reflectividad ' : 'No se detecta una señal persistente de reflectividad '}≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ en celdas próximas que se acerquen a tu zona.</p>}
         </section>
+        {ENABLE_WEATHER_WIDGETS && <section className="panel-card weather-slot" aria-label="Métricas meteorológicas"><h2>Pronóstico y condiciones</h2><div className="weather-hours"><b>Pronóstico por hora</b><div /></div><div className="weather-metrics"><b>Viento</b><b>Humedad</b><b>Presión</b><b>Punto de rocío</b></div></section>}
         <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Requiere habilitación del navegador</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
+        <footer className="panel-card sheet-source"><b>Fuente: Dirección de Contingencias Climáticas de Mendoza</b><span>Las trayectorias son estimaciones lineales; no son pronósticos oficiales.</span></footer>
       </aside>
     </section>
     <footer className="app-footer"><span>Fuente: Dirección de Contingencias Climáticas de Mendoza</span><span>Las proyecciones son estimaciones, no pronósticos oficiales.</span></footer>
