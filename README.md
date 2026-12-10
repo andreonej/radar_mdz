@@ -34,6 +34,8 @@ Para preparar Chromium la primera vez: `npx.cmd playwright install chromium` (si
 - `VITE_RADAR_SOURCE_MODE`: `'proxy'` (predeterminado) o `'direct'`
 - `VITE_RADAR_PROXY_BASE_URL`: URL base del proxy CORS en producción (predeterminado `'/api/radar'`)
 
+En Netlify, `netlify.toml` publica `dist` y reescribe `/api/radar/*` como un proxy al servidor oficial de DCC. Al desplegar en otro proveedor, configura una ruta equivalente o define `VITE_RADAR_PROXY_BASE_URL` con la URL del proxy de producción.
+
 ## Documentación Técnica
 
 - [`docs/DATA_SOURCE.md`](./docs/DATA_SOURCE.md) — Investigación empírica de la fuente oficial.
