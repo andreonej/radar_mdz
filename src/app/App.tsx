@@ -5,7 +5,7 @@ import { defaultRadarConfig } from '../config/radarConfig';
 import { calculateDistanceKm, DEFAULT_RADAR_BOUNDS, type GeoPoint } from '../services/geography';
 import { ImageProcessorClient } from '../services/processor/ImageProcessorClient';
 import type { ProcessedRadarFrame } from '../services/processor/ImageProcessor';
-import { AlertEngine, DEFAULT_ALERT_CONFIG, SoundAlertPlayer, type CellAlert } from '../services/alerts';
+import { AlertEngine, DEFAULT_ALERT_CONFIG, SoundAlertPlayer, isHailActionable, type CellAlert } from '../services/alerts';
 import { trackCellSequence } from '../services/tracking/CellTracker';
 import { RadarIngestion } from '../services/radar/RadarIngestion';
 import { RadarStorage } from '../services/radar/RadarStorage';
@@ -197,10 +197,10 @@ export function App() {
       || (b.currentCore.maxDbz - a.currentCore.maxDbz);
   });
   const hailCandidate = userLocation ? alerts
-    .filter((alert) => alert.hailSignal === 'POTENTIAL' && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING' || (alert.proximity === 'NEARBY' && alert.movement !== 'RECEDING')))
+    .filter((alert) => isHailActionable(alert, 'POTENTIAL'))
     .sort((a, b) => (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? null : null;
   const hailInsufficient = userLocation ? alerts
-    .filter((alert) => alert.hailSignal === 'INSUFFICIENT' && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING' || (alert.proximity === 'NEARBY' && alert.movement !== 'RECEDING')))
+    .filter((alert) => isHailActionable(alert, 'INSUFFICIENT'))
     .sort((a, b) => (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? null : null;
   const hailCell = tracks.find((cell) => cell.cellId === hailCandidate?.cellId) ?? null;
   const hailInsufficientCell = tracks.find((cell) => cell.cellId === hailInsufficient?.cellId) ?? null;

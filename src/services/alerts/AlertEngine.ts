@@ -1,6 +1,6 @@
 import { calculateDistanceKm, isPointInBounds, type GeoPoint } from '../geography';
 import type { TrackedCell } from '../tracking/CellTracker';
-import { projectCellTrajectory, type CellProjection } from './TrajectoryProjector';
+import { IMPACT_HORIZON_MINUTES, projectCellPosition, projectCellTrajectory, uncertaintyRadiusKm, type CellProjection } from './TrajectoryProjector';
 
 export type AlertRiskLevel = 'NONE' | 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL';
 export type MovementTrend = 'APPROACHING' | 'RECEDING' | 'STATIONARY' | 'UNKNOWN';
@@ -11,6 +11,11 @@ export interface AlertEngineConfig { referencePoint: GeoPoint; cooldownMinutes: 
 export const DEFAULT_ALERT_CONFIG: AlertEngineConfig = { referencePoint: { lat: -34, lon: -68 }, cooldownMinutes: 15, minConfidence: 'LOW', minDbz: 35, highDbz: 45, criticalDbz: 60, hailPotentialDbz: 55, hailMinObservations: 2, nearRadiusKm: 60, impactRadiusKm: 10 };
 const CONFIDENCE_RANK = { LOW: 0, MEDIUM: 1, HIGH: 2 } as const;
 const RISK_RANK: Record<AlertRiskLevel, number> = { NONE: 0, LOW: 1, MODERATE: 2, HIGH: 3, CRITICAL: 4 };
+
+/** Potencial de granizo relevante para el usuario: sobre su zona o con trayectoria que alcanza su ubicación. */
+export function isHailActionable(alert: Pick<CellAlert, 'hailSignal' | 'proximity'>, signal: HailSignal = 'POTENTIAL'): boolean {
+  return alert.hailSignal === signal && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING');
+}
 
 export class AlertEngine {
   private readonly config: AlertEngineConfig;
@@ -30,18 +35,21 @@ export class AlertEngine {
     const movement: MovementTrend = distNow === null || distFuture === null || cell.speedKmH === null ? 'UNKNOWN' : cell.isStationary || Math.abs(distNow - distFuture) < 1 ? 'STATIONARY' : distFuture < distNow ? 'APPROACHING' : 'RECEDING';
     const effectiveCellRadiusKm = Math.max(2, Math.sqrt(Math.max(0, cell.currentCore.areaKm2) / Math.PI));
     const overlapsCurrentArea = referencePoint !== null && (isPointInBounds(referencePoint, cell.currentCore.bboxGeo) || (distNow !== null && distNow <= effectiveCellRadiusKm + Math.max(0, referenceAccuracyKm)));
-    const entersProjectedArea = referencePoint !== null && projection.positions.some((position) => calculateDistanceKm(position.center, referencePoint) <= this.config.impactRadiusKm + position.radiusKm + Math.max(0, referenceAccuracyKm));
+    const accuracyKm = Math.max(0, referenceAccuracyKm);
+    // ETA solo si la trayectoria realmente entra al radio de impacto (con incertidumbre) dentro del horizonte; sin extrapolaciones lineales.
+    let etaMinutes: number | null = null;
+    if (referencePoint !== null) {
+      for (let minutes = 1; minutes <= IMPACT_HORIZON_MINUTES; minutes += 1) {
+        if (calculateDistanceKm(projectCellPosition(cell, minutes), referencePoint) <= this.config.impactRadiusKm + uncertaintyRadiusKm(cell, minutes) + accuracyKm) { etaMinutes = minutes; break; }
+      }
+    }
+    const entersProjectedArea = etaMinutes !== null;
     const proximity: ProximityStatus = !radarFresh || referencePoint === null ? 'UNKNOWN'
       : overlapsCurrentArea ? 'OVER_AREA'
-      : movement === 'APPROACHING' && (entersProjectedArea || (distNow !== null && distNow <= this.config.nearRadiusKm)) ? 'APPROACHING'
+      : entersProjectedArea ? 'APPROACHING'
       : movement === 'RECEDING' ? 'RECEDING'
       : distNow! <= this.config.nearRadiusKm ? 'NEARBY' : 'OUTSIDE';
-    let etaMinutes: number | null = null;
-    if (proximity === 'APPROACHING' && distNow !== null && distFuture !== null && distNow > distFuture) {
-      const firstProjectedIntersection = projection.positions.find((position) => calculateDistanceKm(position.center, referencePoint!) <= this.config.impactRadiusKm + position.radiusKm + Math.max(0, referenceAccuracyKm));
-      const closingKmPerMinute = (distNow - distFuture) / (furthestProjection.minutes);
-      etaMinutes = firstProjectedIntersection?.minutes ?? (closingKmPerMinute > 0 ? Math.max(1, Math.round((distNow - this.config.impactRadiusKm) / closingKmPerMinute)) : null);
-    }
+    if (proximity !== 'APPROACHING') etaMinutes = null;
     const eligible = radarFresh && cell.lifecycleState !== 'COASTED' && CONFIDENCE_RANK[cell.trackingConfidence] >= CONFIDENCE_RANK[this.config.minConfidence];
     const dbz = cell.currentCore.maxDbz;
     const hailDataReady = radarFresh && cell.lifecycleState !== 'COASTED' && cell.history.length >= this.config.hailMinObservations && CONFIDENCE_RANK[cell.trackingConfidence] >= CONFIDENCE_RANK.MEDIUM;
@@ -69,7 +77,7 @@ export class AlertEngine {
   }
   shouldNotify(alert: CellAlert, category: 'APPROACH' | 'HAIL' = 'APPROACH', now = new Date()): boolean {
     if (category === 'APPROACH' && alert.proximity !== 'OVER_AREA' && alert.proximity !== 'APPROACHING') return false;
-    if (category === 'HAIL' && alert.hailSignal !== 'POTENTIAL') return false;
+    if (category === 'HAIL' && !isHailActionable(alert)) return false;
     const nowMs = now.getTime();
     const key = `${alert.cellId}:${category}`;
     const last = this.lastNotified.get(key);

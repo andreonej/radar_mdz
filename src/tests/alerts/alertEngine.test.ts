@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TrackedCell } from '../../services/tracking/CellTracker';
-import { AlertEngine } from '../../services/alerts/AlertEngine';
+import { AlertEngine, isHailActionable } from '../../services/alerts/AlertEngine';
 
 function makeCell(overrides: Partial<TrackedCell> = {}): TrackedCell {
   const positionGeo = overrides.positionGeo ?? { lat: -34.3, lon: -68 };
@@ -46,5 +46,33 @@ describe('AlertEngine con ubicación del usuario', () => {
     const alert = new AlertEngine().evaluateCell(makeCell({ positionGeo: { lat: -34, lon: -68 } }), now, false, { lat: -34, lon: -68 });
     expect(alert.proximity).toBe('UNKNOWN');
     expect(alert.risk).toBe('NONE');
+  });
+
+  it('no estima ETA ni marca aproximación si la trayectoria pasa de largo fuera del radio de impacto', () => {
+    // Celda ~55 km al oeste-sudoeste del usuario, rumbo 135° (SE): se acerca un poco pero pasa a >30 km.
+    const cell = makeCell({ positionGeo: { lat: -34.2, lon: -68.5 }, bearingDeg: 135, speedKmH: 40, currentCore: { areaKm2: 25, maxDbz: 58, bboxGeo: { south: -34.21, west: -68.51, north: -34.19, east: -68.49 } } as TrackedCell['currentCore'], history: [{}, {}] as TrackedCell['history'] });
+    const alert = new AlertEngine().evaluateCell(cell, now, true, { lat: -33.9, lon: -68.1 });
+    expect(alert.proximity).not.toBe('APPROACHING');
+    expect(alert.etaMinutes).toBeNull();
+    expect(isHailActionable(alert)).toBe(false);
+    expect(new AlertEngine().shouldNotify(alert, 'HAIL', now)).toBe(false);
+  });
+
+  it('nunca devuelve un ETA fuera del horizonte de impacto', () => {
+    for (const bearingDeg of [0, 45, 90, 135, 180, 225, 270, 315]) {
+      const alert = new AlertEngine().evaluateCell(makeCell({ positionGeo: { lat: -34.3, lon: -68.3 }, bearingDeg, speedKmH: 20 }), now, true, { lat: -34, lon: -68 });
+      if (alert.etaMinutes !== null) expect(alert.etaMinutes).toBeLessThanOrEqual(90);
+    }
+  });
+
+  it('solo considera potencial de granizo accionable si la celda está sobre la zona o se dirige a ella', () => {
+    const hailCell = (position: { lat: number; lon: number }) => makeCell({ positionGeo: position, currentCore: { areaKm2: 25, maxDbz: 58, bboxGeo: { south: position.lat - 0.01, west: position.lon - 0.01, north: position.lat + 0.01, east: position.lon + 0.01 } } as TrackedCell['currentCore'], history: [{}, {}] as TrackedCell['history'] });
+    const engine = new AlertEngine();
+    const approaching = engine.evaluateCell(hailCell({ lat: -34.3, lon: -68 }), now, true, { lat: -34, lon: -68 });
+    expect(approaching.hailSignal).toBe('POTENTIAL');
+    expect(isHailActionable(approaching)).toBe(true);
+    const far = engine.evaluateCell(hailCell({ lat: -36, lon: -68 }), now, true, { lat: -34, lon: -68 });
+    expect(far.hailSignal).toBe('POTENTIAL');
+    expect(isHailActionable(far)).toBe(false);
   });
 });

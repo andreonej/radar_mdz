@@ -69,3 +69,11 @@
 - Regresiones Vitest y Playwright para alertas personales, zoom, ubicación, animación y móvil.
 ### Verificado
 - Vitest: 34/34; Playwright Chromium: 6/6; build de producción exitoso.
+
+## Corrección de ETA y relevancia del aviso de granizo (2026-12-11)
+### Corregido
+- El ETA ya no se extrapola linealmente desde la velocidad de acercamiento radial (podía dar valores como ~421 min para una celda que pasa de largo). Ahora solo existe si la trayectoria entra al radio de impacto (con incertidumbre) dentro de 90 min.
+- "Aproximación" exige que la trayectoria alcance el radio de impacto; estar a menos de 60 km y acercarse levemente ya no alcanza.
+- La tarjeta y el sonido de potencial granicero solo aplican a celdas sobre la zona o con trayectoria hacia ella (`isHailActionable`); antes el sonido no verificaba proximidad.
+### Agregado
+- 3 tests de regresión (celda que pasa de largo, tope del ETA, relevancia del granizo).
