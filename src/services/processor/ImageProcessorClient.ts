@@ -167,7 +167,8 @@ export class ImageProcessorClient {
   ): Promise<ProcessedRadarFrame> {
     if (!forceRecompute) {
       const cached = await storage.getProcessedFrame(frame.id);
-      if (cached) return cached;
+      // Los frames procesados anteriores a la huella de precipitación deben regenerarse.
+      if (cached && Array.isArray(cached.precipitationAreas)) return cached;
     }
 
     const processed = await this.processFrame(frame, bounds, config);

@@ -1,5 +1,15 @@
 # Changelog
 
+## Seguimiento de huella de precipitación (2026-12-12)
+### Agregado
+- Se segmenta y sigue por separado la huella de ecos ≥20 dBZ y los núcleos ≥45 dBZ. El contorno se dibuja con la forma real de los píxeles, sin imponer celdas hexagonales.
+- Nueva tarjeta para eco sobre la ubicación, persistencia entre cuadros y aproximación proyectada de la huella. La señal de precipitación no eleva el riesgo de granizo.
+- La colisión proyectada comprueba la máscara real trasladada del eco, en lugar de usar un círculo basado en el área que podía anticipar impactos solo por cercanía.
+- El sonido de huella se activa solo cuando la máscara observada cubre el punto ahora o su traslado proyectado lo alcanza; “cerca” por sí solo no notifica. Tiene cooldown propio de 15 minutos.
+- Los cuadros procesados de versiones anteriores se regeneran para incluir las huellas.
+### Nota
+- ≥20 dBZ es una señal de reflectividad compatible con precipitación, no una medición confirmada de lluvia en superficie. La proyección es lineal y exploratoria.
+
 ## Ajuste de alertas de aproximación y granizo (2026-12-09)
 ### Cambiado
 - Se muestran por separado el aviso de aproximación y la señal de potencial granicero.

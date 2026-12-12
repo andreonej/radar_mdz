@@ -19,6 +19,9 @@ import {
 
 export interface ProcessorConfig {
   coreMinDbz: number;
+  /** Reflectividad mínima para seguir la huella amplia de precipitación. */
+  precipitationMinDbz: number;
+  precipitationMinPixels: number;
   minClusterPixels: number;
   minAlpha: number;
   maxColorDistance: number;
@@ -34,6 +37,8 @@ export interface ProcessorConfig {
 
 export const DEFAULT_PROCESSOR_CONFIG: ProcessorConfig = {
   coreMinDbz: 45,
+  precipitationMinDbz: 20,
+  precipitationMinPixels: 8,
   minClusterPixels: 4,
   minAlpha: DEFAULT_PALETTE_OPTIONS.minAlpha,
   maxColorDistance: DEFAULT_PALETTE_OPTIONS.maxColorDistance,
@@ -81,6 +86,8 @@ export interface ProcessedRadarFrame {
   excludedClutterPixels: number;
   discardedNoisePixels: number;
   cells: DetectedStormCore[];
+  /** Componentes de eco >= precipitationMinDbz; se siguen aparte de los núcleos intensos. */
+  precipitationAreas?: DetectedStormCore[];
 }
 
 export function sampleReflectivityAtGeoPoint(
@@ -347,6 +354,7 @@ export function processRgbaFrame(input: ProcessRgbaInput): ProcessedRadarFrame {
   const clutterBitmap = buildClutterBitmap(cfg.clutterRegions, { width, height }, bounds);
   const totalPixels = width * height;
   const dbzGrid = new Float32Array(totalPixels);
+  const precipitationDbzGrid = new Float32Array(totalPixels);
   const bandLabels = new Array<string | null>(totalPixels).fill(null);
 
   let totalOpaquePixels = 0;
@@ -371,9 +379,12 @@ export function processRgbaFrame(input: ProcessRgbaInput): ProcessedRadarFrame {
     const classified = classifier.classifyPixel(r, g, b, a);
     if (!classified) continue;
 
+    if (classified.dbz >= cfg.precipitationMinDbz) {
+      precipitationDbzGrid[i] = classified.dbz;
+      bandLabels[i] = classified.band.label;
+    }
     if (classified.dbz >= cfg.coreMinDbz) {
       dbzGrid[i] = classified.dbz;
-      bandLabels[i] = classified.band.label;
       totalCorePixels++;
     }
   }
@@ -423,6 +434,40 @@ export function processRgbaFrame(input: ProcessRgbaInput): ProcessedRadarFrame {
 
   const { km2PerPixel } = estimateKmPerPixel(bounds, { width, height });
   const cells: DetectedStormCore[] = [];
+  const precipitationAreas: DetectedStormCore[] = [];
+
+  // Segmentar la huella de precipitación con su propio umbral: no dividirla
+  // artificialmente en varios núcleos intensos ni mezclarla con el aviso de granizo.
+  const echoVisited = new Uint8Array(totalPixels);
+  for (let startIdx = 0; startIdx < totalPixels; startIdx++) {
+    if (precipitationDbzGrid[startIdx]! < cfg.precipitationMinDbz || echoVisited[startIdx] === 1) continue;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = startIdx;
+    echoVisited[startIdx] = 1;
+    const component: number[] = [];
+    while (head < tail) {
+      const idx = queue[head++]!;
+      component.push(idx);
+      const y = Math.floor(idx / width);
+      const x = idx - y * width;
+      for (const [dx, dy] of neighbors) {
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+        const next = ny * width + nx;
+        if (echoVisited[next] === 0 && precipitationDbzGrid[next]! >= cfg.precipitationMinDbz) {
+          echoVisited[next] = 1;
+          queue[tail++] = next;
+        }
+      }
+    }
+    if (component.length >= cfg.precipitationMinPixels) {
+      precipitationAreas.push(buildStormCore(component, precipitationDbzGrid, bandLabels, width, height, bounds, km2PerPixel));
+    }
+  }
+  precipitationAreas.sort((a, b) => b.areaKm2 - a.areaKm2);
+  for (let i = 0; i < precipitationAreas.length; i++) precipitationAreas[i]!.coreOrder = i + 1;
 
   for (const comp of rawComponents) {
     const subClusters = splitComponentByPeaks(comp, dbzGrid, width, height, cfg);
@@ -455,5 +500,6 @@ export function processRgbaFrame(input: ProcessRgbaInput): ProcessedRadarFrame {
     excludedClutterPixels,
     discardedNoisePixels,
     cells,
+    precipitationAreas,
   };
 }

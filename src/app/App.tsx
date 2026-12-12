@@ -6,7 +6,7 @@ import { calculateDistanceKm, DEFAULT_RADAR_BOUNDS, type GeoPoint } from '../ser
 import { ImageProcessorClient } from '../services/processor/ImageProcessorClient';
 import type { ProcessedRadarFrame } from '../services/processor/ImageProcessor';
 import { clearStoredLocation, loadRememberPreference, loadStoredLocation, saveRememberPreference, saveStoredLocation } from '../services/location';
-import { AlertEngine, DEFAULT_ALERT_CONFIG, MIN_APPROACH_SPEED_KMH, SoundAlertPlayer, isHailActionable, type CellAlert } from '../services/alerts';
+import { AlertEngine, assessPrecipitationFootprint, precipitationPixelRectangles, precipitationRectangleGeoRing, DEFAULT_ALERT_CONFIG, MIN_APPROACH_SPEED_KMH, SoundAlertPlayer, isHailActionable, type CellAlert } from '../services/alerts';
 import { trackCellSequence } from '../services/tracking/CellTracker';
 import { RadarIngestion } from '../services/radar/RadarIngestion';
 import { RadarStorage } from '../services/radar/RadarStorage';
@@ -23,12 +23,13 @@ const INTEREST_RADIUS_KM = 100;
 interface UserLocation { point: GeoPoint; accuracyMeters: number; source: 'gps' | 'manual'; }
 interface LocationReflectivity { frameId: string; status: 'loading' | 'sampled' | 'error'; dbz: number | null; }
 
-function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pickLocation, onMapPick, projection, projectionStart, centerVersion }: { imageUrl: string | null; cells: ReturnType<typeof trackCellSequence>[number]['activeCells']; selectedCellId: string | null; onSelect: (id: string) => void; userLocation: UserLocation | null; pickLocation: boolean; onMapPick: (point: GeoPoint) => void; projection: CellAlert['projection'] | null; projectionStart: GeoPoint | null; centerVersion: number }) {
+function RadarMap({ imageUrl, cells, precipitationCells, imageDimensions, selectedCellId, onSelect, userLocation, pickLocation, onMapPick, projection, projectionStart, centerVersion }: { imageUrl: string | null; cells: ReturnType<typeof trackCellSequence>[number]['activeCells']; precipitationCells: ReturnType<typeof trackCellSequence>[number]['activeCells']; imageDimensions: { width: number; height: number }; selectedCellId: string | null; onSelect: (id: string) => void; userLocation: UserLocation | null; pickLocation: boolean; onMapPick: (point: GeoPoint) => void; projection: CellAlert['projection'] | null; projectionStart: GeoPoint | null; centerVersion: number }) {
   const mapRef = useRef<L.Map | null>(null);
   const overlayRef = useRef<L.ImageOverlay | null>(null);
   const cellsLayerRef = useRef<L.LayerGroup | null>(null);
   const locationLayerRef = useRef<L.LayerGroup | null>(null);
   const projectionLayerRef = useRef<L.LayerGroup | null>(null);
+  const precipitationLayerRef = useRef<L.LayerGroup | null>(null);
 
   useEffect(() => {
     const node = document.getElementById('radar-map');
@@ -38,11 +39,12 @@ function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pic
     map.on('zoomend', () => { node.dataset.mapZoom = String(map.getZoom()); });
     L.control.zoom({ position: 'bottomright' }).addTo(map);
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors', maxZoom: 19, maxNativeZoom: 19 }).addTo(map);
+    precipitationLayerRef.current = L.layerGroup().addTo(map);
     cellsLayerRef.current = L.layerGroup().addTo(map);
     locationLayerRef.current = L.layerGroup().addTo(map);
     projectionLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
-    return () => { map.remove(); mapRef.current = null; overlayRef.current = null; cellsLayerRef.current = null; locationLayerRef.current = null; projectionLayerRef.current = null; };
+    return () => { map.remove(); mapRef.current = null; overlayRef.current = null; cellsLayerRef.current = null; locationLayerRef.current = null; projectionLayerRef.current = null; precipitationLayerRef.current = null; };
   }, []);
 
   useEffect(() => {
@@ -64,6 +66,20 @@ function RadarMap({ imageUrl, cells, selectedCellId, onSelect, userLocation, pic
     }
     L.circleMarker([radarOrigin.lat, radarOrigin.lon], { radius: 4, color: '#fff', fillColor: '#fff', fillOpacity: 1, weight: 1 }).bindTooltip('Radar DCC').addTo(layer);
   }, [cells, selectedCellId, onSelect]);
+
+  useEffect(() => {
+    const layer = precipitationLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    for (const cell of precipitationCells) {
+      const rectangles = precipitationPixelRectangles(cell.currentCore.pixelIndices, imageDimensions.width);
+      for (const rectangle of rectangles) {
+        L.polygon(precipitationRectangleGeoRing(rectangle, imageDimensions).map(({ lat, lon }) => [lat, lon] as L.LatLngTuple), {
+          stroke: false, fillColor: '#38bdf8', fillOpacity: 0.12, interactive: false,
+        }).addTo(layer);
+      }
+    }
+  }, [precipitationCells, imageDimensions]);
 
   useEffect(() => {
     const layer = locationLayerRef.current;
@@ -137,6 +153,7 @@ export function App() {
   const [centerVersion, setCenterVersion] = useState(0);
   const sheetStartY = useRef<number | null>(null);
   const sheetDragged = useRef(false);
+  const precipitationSoundCooldowns = useRef(new Map<string, number>());
 
   useEffect(() => {
     const unsub = ingestion.subscribe((next) => {
@@ -179,10 +196,15 @@ export function App() {
   }, []);
 
   const activeFrame = processed[selectedIndex] ?? null;
+  const activeFrameDimensions = useMemo(() => ({ width: activeFrame?.width ?? 500, height: activeFrame?.height ?? 700 }), [activeFrame?.width, activeFrame?.height]);
   activeFrameIdRef.current = activeFrame?.frameId ?? null;
   isLiveRef.current = isLive;
   const trackingHistory = useMemo(() => processed.length ? trackCellSequence(processed) : [], [processed]);
+  const precipitationTrackingHistory = useMemo(() => processed.length
+    ? trackCellSequence(processed.map((frame) => ({ ...frame, cells: frame.precipitationAreas ?? [] })))
+    : [], [processed]);
   const tracks = trackingHistory[selectedIndex]?.activeCells ?? [];
+  const precipitationTracks = precipitationTrackingHistory[selectedIndex]?.activeCells ?? [];
   const selectedCell = tracks.find((cell) => cell.cellId === selectedCellId) ?? tracks[0] ?? null;
   const selectCell = useCallback((id: string) => setSelectedCellId(id), []);
   const alerts = useMemo(() => alertEngine.evaluate(tracks, { radarFresh: snapshot.isDataFreshForAlerts, referencePoint: userLocation?.point ?? null, referenceAccuracyKm: userLocation ? userLocation.accuracyMeters / 1000 : 0 }), [alertEngine, tracks, snapshot.isDataFreshForAlerts, userLocation]);
@@ -220,6 +242,16 @@ export function App() {
   const hailCell = tracks.find((cell) => cell.cellId === hailCandidate?.cellId) ?? null;
   const hailInsufficientCell = tracks.find((cell) => cell.cellId === hailInsufficient?.cellId) ?? null;
   const sampledDbz = locationReflectivity !== null && locationReflectivity.frameId === activeFrame?.frameId && locationReflectivity.status === 'sampled' ? locationReflectivity.dbz : null;
+  const precipitationAssessment = useMemo(() => assessPrecipitationFootprint(
+    precipitationTracks,
+    activeFrameDimensions,
+    userLocation?.point ?? null,
+    snapshot.isDataFreshForAlerts,
+  ), [precipitationTracks, activeFrameDimensions, userLocation, snapshot.isDataFreshForAlerts]);
+  const precipitationMapCells = precipitationTracks.filter((cell) => cell.lifecycleState !== 'COASTED' && (!userLocation
+    || calculateDistanceKm(cell.positionGeo, userLocation.point) - Math.min(25, Math.sqrt(Math.max(0, cell.currentCore.areaKm2) / Math.PI)) <= INTEREST_RADIUS_KM
+    || cell.cellId === precipitationAssessment.cell?.cellId));
+  const hasDirectPrecipitationEcho = sampledDbz !== null && sampledDbz >= 20 && (!isLive || snapshot.isDataFreshForAlerts);
   const directPointRisk = sampledDbz === null || sampledDbz < DEFAULT_ALERT_CONFIG.minDbz || !snapshot.isDataFreshForAlerts || !isLive
     ? 'NONE'
     : sampledDbz >= DEFAULT_ALERT_CONFIG.criticalDbz ? 'CRITICAL'
@@ -245,11 +277,21 @@ export function App() {
 
   useEffect(() => {
     if (!soundEnabled || !snapshot.isDataFreshForAlerts || !userLocation || !isLive) return;
+    let anotherAlertPlayed = false;
     for (const alert of alerts) {
-      if (alertEngine.shouldNotify(alert, 'APPROACH')) void soundPlayer.play();
-      if (alertEngine.shouldNotify(alert, 'HAIL')) void soundPlayer.play();
+      if (alertEngine.shouldNotify(alert, 'APPROACH')) { void soundPlayer.play(); anotherAlertPlayed = true; }
+      if (alertEngine.shouldNotify(alert, 'HAIL')) { void soundPlayer.play(); anotherAlertPlayed = true; }
     }
-  }, [alerts, alertEngine, soundEnabled, snapshot.isDataFreshForAlerts, soundPlayer, userLocation, isLive]);
+    if (!anotherAlertPlayed && (precipitationAssessment.status === 'APPROACHING' || precipitationAssessment.status === 'OVER_AREA')) {
+      const category = precipitationAssessment.status;
+      const lastPlayedAt = precipitationSoundCooldowns.current.get(category) ?? 0;
+      const now = Date.now();
+      if (now - lastPlayedAt >= DEFAULT_ALERT_CONFIG.cooldownMinutes * 60_000) {
+        precipitationSoundCooldowns.current.set(category, now);
+        void soundPlayer.play();
+      }
+    }
+  }, [alerts, alertEngine, precipitationAssessment, soundEnabled, snapshot.isDataFreshForAlerts, soundPlayer, userLocation, isLive]);
 
   useEffect(() => {
     if (!isPlaying || processed.length < 2) return;
@@ -366,6 +408,8 @@ export function App() {
             ? `La última imagen marcaba ${sampledDbz} dBZ en tu punto, pero los datos están vencidos y no generan alerta actual.`
             : sampledDbz >= DEFAULT_ALERT_CONFIG.minDbz
               ? `Eco de ${sampledDbz} dBZ detectado exactamente sobre tu ubicación.`
+              : sampledDbz >= 20
+                ? `Eco compatible con precipitación (${sampledDbz} dBZ) en tu punto; intensidad insuficiente para alerta de tormenta.`
               : `Eco débil de ${sampledDbz} dBZ en tu punto; debajo del umbral inicial de ${DEFAULT_ALERT_CONFIG.minDbz} dBZ. Los núcleos seguidos se identifican desde 45 dBZ.`
         : 'Sin eco detectable en el píxel exacto de tu ubicación.';
 
@@ -403,9 +447,9 @@ export function App() {
     <section className="dashboard">
       <div className="map-panel">
         <div className="map-heading"><div><p className="eyebrow">RADAR DCC · MENDOZA</p><h1>Reflectividad <span>dBZ</span></h1></div><div className="frame-time"><span className="live-dot" />{activeTime}<small>{snapshot.latestFrame ? `Último dato ${formatAgeLabelEs(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))}` : 'Sin imágenes disponibles'}</small></div></div>
-        <RadarMap imageUrl={previewUrl} cells={mapCells} selectedCellId={focusedCell?.cellId ?? selectedCell?.cellId ?? null} onSelect={selectCell} userLocation={userLocation} pickLocation={pickLocation} onMapPick={handleMapPick} projection={isLive && focusedAlert && focusedCell && focusedCell.speedKmH !== null && focusedCell.speedKmH >= MIN_APPROACH_SPEED_KMH && !focusedCell.isStationary && focusedCell.bearingDeg !== null ? focusedAlert.projection : null} projectionStart={focusedCell?.positionGeo ?? null} centerVersion={centerVersion} />
+        <RadarMap imageUrl={previewUrl} cells={mapCells} precipitationCells={precipitationMapCells} imageDimensions={activeFrameDimensions} selectedCellId={focusedCell?.cellId ?? selectedCell?.cellId ?? null} onSelect={selectCell} userLocation={userLocation} pickLocation={pickLocation} onMapPick={handleMapPick} projection={isLive && focusedAlert && focusedCell && focusedCell.speedKmH !== null && focusedCell.speedKmH >= MIN_APPROACH_SPEED_KMH && !focusedCell.isStationary && focusedCell.bearingDeg !== null ? focusedAlert.projection : null} projectionStart={focusedCell?.positionGeo ?? null} centerVersion={centerVersion} />
         {userLocation && <button className="center-button" type="button" onClick={() => setCenterVersion((version) => version + 1)} aria-label="Centrar mapa en mi ubicación">◎ <span>Centrar</span></button>}
-        <div className="map-legend"><span><i className="legend-echo" />Ecos de precipitación</span><span><i className="legend-cell" />Núcleo identificado</span><span className="legend-scale"><small className="scale-low">10</small><i /><i /><i /><i /><i /><small className="scale-high">60+</small><small className="scale-caption">10 — 60+ dBZ</small></span></div>
+        <div className="map-legend"><span><i className="legend-echo" />Ecos de precipitación</span><span><i className="legend-footprint" />Huella ≥20 dBZ</span><span><i className="legend-cell" />Núcleo identificado</span><span className="legend-scale"><small className="scale-low">10</small><i /><i /><i /><i /><i /><small className="scale-high">60+</small><small className="scale-caption">10 — 60+ dBZ</small></span></div>
         <div className="timeline">
           <div className="timeline-label"><span>{isLive ? 'EN VIVO' : isPlaying ? 'REPRODUCIENDO' : 'HISTÓRICO'}</span><span className="timeline-current">{activeFrame ? activeTime : '—'}</span><span>{processed.length ? `${selectedIndex + 1} / ${processed.length}` : '— / —'}</span></div>
           <input aria-label="Seleccionar imagen de radar" type="range" min="0" max={Math.max(0, processed.length - 1)} value={Math.max(0, selectedIndex)} onChange={(event) => seekFrame(Number(event.target.value))} disabled={processed.length < 2} />
@@ -429,8 +473,25 @@ export function App() {
           <small className="privacy-note">{rememberLocation ? 'La ubicación se guarda solo en este dispositivo para ubicarte al abrir la app; nunca se envía.' : 'La ubicación se mantiene solo en esta sesión; no se guarda ni se envía.'}</small>
         </section>
         <section className="panel-card cells-card"><div className="section-heading"><div><p className="eyebrow">ANÁLISIS EN VIVO</p><h2>Celdas detectadas <span className="count">{listCells.length}</span></h2>{userLocation && <small className="muted">a menos de {INTEREST_RADIUS_KM} km de tu ubicación{farCellCount > 0 && !showFarCells ? ` · ${farCellCount} más lejos ocultas` : ''}</small>}</div></div>{listCells.length === 0 ? <div className="empty-state"><span>◌</span><p>{tracks.length === 0 ? 'No hay núcleos activos en este cuadro.' : `No hay celdas a menos de ${INTEREST_RADIUS_KM} km de tu ubicación.`}</p><small>{tracks.length === 0 ? 'La detección requiere ecos de reflectividad sostenidos.' : 'El radar sigue mostrando las tormentas más lejanas.'}</small></div> : <><div className="cell-list">{(showAllCells ? listCells : listCells.slice(0, 5)).map((cell) => <button key={cell.cellId} className={`cell-row ${selectedCell?.cellId === cell.cellId ? 'selected' : ''}`} onClick={() => setSelectedCellId(cell.cellId)}><span className="cell-symbol">✳</span><span className="cell-info"><b>{cell.cellId.replace('_', ' ').toUpperCase()}</b><small>{cell.directionLabel} · {cell.speedKmH === null ? 'sin vector' : `${Math.round(cell.speedKmH)} km/h`}</small></span><span className="dbz-value">{cell.currentCore.maxDbz}<small>dBZ</small></span></button>)}</div>{listCells.length > 5 && <button className="button all-cells" onClick={() => setShowAllCells((value) => !value)}>{showAllCells ? 'Ver menos' : 'Ver todas las celdas'}</button>}</>}{userLocation && (farCellCount > 0 || showFarCells) && <button className="button all-cells" onClick={() => setShowFarCells((value) => !value)}>{showFarCells ? 'Ocultar celdas lejanas' : `Mostrar ${farCellCount} celdas más lejanas`}</button>}</section>
+        <section className="panel-card precipitation-card">
+          <div className="section-heading"><div><p className="eyebrow">SEGUIMIENTO DE PRECIPITACIÓN</p><h2>Huella del eco</h2></div><span className={`risk-badge ${hasDirectPrecipitationEcho || precipitationAssessment.status === 'OVER_AREA' ? 'risk-moderate' : precipitationAssessment.status === 'APPROACHING' ? 'risk-low' : 'risk-none'}`}>{userLocation && isLive && !snapshot.isDataFreshForAlerts ? 'SIN DATOS' : hasDirectPrecipitationEcho || precipitationAssessment.status === 'OVER_AREA' ? 'EN TU PUNTO' : precipitationAssessment.status === 'APPROACHING' ? 'SE ACERCA' : precipitationAssessment.status === 'NEARBY' ? 'CERCA' : 'SIN ECO'}</span></div>
+          {!userLocation ? <p className="muted">Marca tu ubicación para evaluar si la huella de precipitación la alcanza.</p>
+            : isLive && !snapshot.isDataFreshForAlerts
+              ? <p className="muted">Sin datos recientes para evaluar la huella actual{sampledDbz !== null && sampledDbz >= 20 ? `; la última imagen marcaba ${sampledDbz} dBZ en tu punto` : ''}.</p>
+              : hasDirectPrecipitationEcho
+              ? <p className="situation situation-over_area">Eco de {sampledDbz} dBZ detectado en el píxel de tu ubicación. {precipitationAssessment.persistent ? 'La huella aparece en más de un cuadro.' : 'Observado en este cuadro; la persistencia aún no está confirmada.'}</p>
+              : precipitationAssessment.status === 'OVER_AREA'
+                ? <p className="situation situation-over_area">La huella de precipitación cubre tu punto{precipitationAssessment.persistent ? ' y persiste entre cuadros' : ' en este cuadro'}.</p>
+                : precipitationAssessment.status === 'APPROACHING'
+                  ? <p className="cell-situation situation-approaching">Una huella de precipitación persistente se proyecta sobre tu zona en aproximadamente {precipitationAssessment.etaMinutes} min. Distancia actual del centro: {precipitationAssessment.distanceKm?.toFixed(1)} km.</p>
+                  : precipitationAssessment.status === 'NEARBY'
+                    ? <p className="cell-situation situation-nearby">Hay una huella de precipitación a {precipitationAssessment.distanceKm?.toFixed(1)} km, sin trayectoria confirmada hacia tu punto.</p>
+                    : <p className="muted">No se detecta una huella de precipitación sobre tu punto ni una proyección fiable hacia él.</p>}
+          <p className="muted">Contorno basado en ecos ≥20 dBZ. La proyección traslada la forma observada; requiere que alcance tu punto y no estima crecimiento, lluvia en superficie ni potencial de granizo.</p>
+          {!isLive && <small className="observation-time">Lectura histórica · {activeTime}; sin notificación sonora.</small>}
+        </section>
         <section className="panel-card risk-card">
-          <div className="section-heading"><div><p className="eyebrow">ALERTA 1 · APROXIMACIÓN</p><h2>{focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta en trayectoria a tu zona' : 'Seguimiento de tormentas'}</h2></div><span className={`risk-badge ${focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'risk-high' : 'risk-none'}`}>{focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA'}</span></div>
+          <div className="section-heading"><div><p className="eyebrow">ALERTA · NÚCLEO INTENSO</p><h2>{focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'Núcleo en trayectoria a tu zona' : 'Seguimiento de núcleos intensos'}</h2></div><span className={`risk-badge ${focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'risk-high' : 'risk-none'}`}>{focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA DE NÚCLEO'}</span></div>
           {!isLive && <p className="historical-note">Lectura retrospectiva del frame {selectedIndex + 1}/{processed.length}; no activa sonidos. <button type="button" onClick={goLive}>IR A ACTUAL</button></p>}
           {userLocation && <p className={`situation ${directPointRisk !== 'NONE' ? 'situation-over_area' : 'situation-unknown'}`}>{pointObservation}<small className="observation-time">Reflectividad puntual · {activeTime}</small></p>}
           {focusedAlert && focusedCell ? <><p className={`cell-situation situation-${focusedAlert.proximity.toLowerCase()}`}>{!isLive && 'Histórico · '}{userLocation ? `Seguimiento ${focusedCell.cellId}: ${cellSituation}` : cellSituation}</p>{focusedAlert.distanceToTargetKm !== null && <p className="distance-note">Distancia estimada del núcleo: {focusedAlert.distanceToTargetKm.toFixed(1)} km</p>}<div className="projection-row">{focusedAlert.projection.positions.map((position) => <div key={position.minutes}><small>+{position.minutes} min</small><b>{userLocation ? `${calculateDistanceKm(position.center, userLocation.point).toFixed(1)} km` : `${position.center.lat.toFixed(2)}°, ${position.center.lon.toFixed(2)}°`}</b><span>{userLocation ? 'distancia estimada del núcleo' : `±${Math.round(position.radiusKm)} km`}{userLocation ? ` · ±${Math.round(position.radiusKm)} km` : ''}</span></div>)}</div><div className="confidence-row"><span>Confianza del seguimiento</span><b>{focusedAlert.confidence === 'HIGH' ? 'Alta' : focusedAlert.confidence === 'MEDIUM' ? 'Media' : 'Baja'}</b></div></> : !userLocation && <p className="muted">Activa tu ubicación para ver si una tormenta se acerca a tu zona.</p>}
@@ -447,7 +508,7 @@ export function App() {
         </section>
         {ENABLE_WEATHER_WIDGETS && <section className="panel-card weather-slot" aria-label="Métricas meteorológicas"><h2>Pronóstico y condiciones</h2><div className="weather-hours"><b>Pronóstico por hora</b><div /></div><div className="weather-metrics"><b>Viento</b><b>Humedad</b><b>Presión</b><b>Punto de rocío</b></div></section>}
         {installPrompt && <button type="button" className="button panel-install" onClick={() => void installApp()}>Instalar app</button>}
-        <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Requiere habilitación del navegador</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
+        <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Aproximación o impacto de huella y potencial granicero</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
         <footer className="panel-card sheet-source"><b>Fuente: Dirección de Contingencias Climáticas de Mendoza</b><span>Las trayectorias son estimaciones lineales; no son pronósticos oficiales.</span></footer>
       </aside>
     </section>

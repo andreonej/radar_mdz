@@ -85,7 +85,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .playback-controls > small { display: none; }
 .historical-note { margin: 8px 0 0; }
 .panel-card { flex: none; border: 1px solid var(--border-glass); border-radius: 22px; padding: 18px; color: #f8fafc; background: var(--surface); backdrop-filter: blur(18px); box-shadow: 0 12px 35px #05040c66; }
-.operational { order: 1; margin-top: 8px; }.location-card { order: 2; }.cells-card { order: 3; }.risk-card { order: 4; }.hail-card { order: 5; }.weather-slot { order: 6; }.sound-card { order: 7; }.sheet-source { order: 8; }
+.operational { order: 1; margin-top: 8px; }.location-card { order: 2; }.cells-card { order: 3; }.precipitation-card { order: 4; border-color: #38bdf855; }.precipitation-card .eyebrow { color: #7dd3fc; }.risk-card { order: 5; }.hail-card { order: 6; }.weather-slot { order: 7; }.sound-card { order: 8; }.sheet-source { order: 9; }
 .card-title,.section-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .panel-card h2 { margin: 0; font-size: 17px; letter-spacing: -.02em; }
 .eyebrow { margin: 0 0 6px; color: #a5a1bd; font-size: 14px; font-weight: 750; letter-spacing: .09em; }
@@ -107,6 +107,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .map-legend { position: fixed; z-index: 590; right: 14px; bottom: calc(365px + env(safe-area-inset-bottom)); display: flex; padding: 10px 12px; border: 1px solid var(--border-glass); border-radius: 15px; color: #f0eef8; background: var(--surface); backdrop-filter: blur(14px); font-size: 14px; }
 .map-legend > span { display: flex; align-items: center; gap: 7px; }.map-legend > span:not(.legend-scale) { display: none; }
 .legend-echo { width: 10px; height: 10px; border-radius: 50%; background: #00a7e4; box-shadow: 0 0 9px #00a7e4; }.legend-cell { width: 11px; height: 11px; border: 2px solid #fbbf24; border-radius: 50%; }
+.legend-footprint { width: 14px; height: 10px; border: 1px solid #7dd3fc; background: #38bdf81a; }
 .legend-scale { display: flex; align-items: center; gap: 3px; }.legend-scale i { width: 13px; height: 7px; }
 .legend-scale i:nth-of-type(1) { background: #17652a; }.legend-scale i:nth-of-type(2) { background: #1484dd; }.legend-scale i:nth-of-type(3) { background: #7b19bd; }.legend-scale i:nth-of-type(4) { background: #ecaa16; }.legend-scale i:nth-of-type(5) { background: #e93328; }
 .legend-scale .scale-low,.legend-scale .scale-high { display: none; }.legend-scale .scale-caption { margin-left: 3px; font-size: 14px; }
