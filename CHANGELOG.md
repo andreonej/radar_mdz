@@ -8,8 +8,15 @@
 - El sonido de huella se activa solo cuando la máscara observada cubre el punto ahora o su traslado proyectado lo alcanza; “cerca” por sí solo no notifica. Tiene cooldown propio de 15 minutos.
 - Se agrega “VIGILANCIA” granicera cuando la huella que cubre o se proyecta al punto conserva ecos ≥55 dBZ en al menos 2 de sus últimos 3 cuadros, aunque el núcleo intenso no proyecte su centro directamente sobre la ubicación.
 - Los cuadros procesados de versiones anteriores se regeneran para incluir las huellas.
+
 ### Nota
 - ≥20 dBZ es una señal de reflectividad compatible con precipitación, no una medición confirmada de lluvia en superficie. La proyección es lineal y exploratoria.
+
+## Impacto persistente en la ubicación (2026-12-12)
+### Cambiado
+- La tarjeta principal prioriza la reflectividad medida exactamente en el punto: ≥45 dBZ indica núcleo intenso, ≥35 dBZ eco fuerte y ≥20 dBZ precipitación detectada.
+- El estado de impacto sobrevive un cuadro sin eco y se cierra tras dos cuadros recientes consecutivos sin reflectividad. Si queda eco, se degrada el texto a eco fuerte o precipitación en el punto.
+- Las señales directas de núcleo/eco fuerte pueden activar sonido con el cooldown de alertas.
 
 ## Ajuste de alertas de aproximación y granizo (2026-12-09)
 ### Cambiado

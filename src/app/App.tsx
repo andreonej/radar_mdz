@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import { defaultRadarConfig } from '../config/radarConfig';
 import { calculateDistanceKm, DEFAULT_RADAR_BOUNDS, type GeoPoint } from '../services/geography';
 import { ImageProcessorClient } from '../services/processor/ImageProcessorClient';
-import type { ProcessedRadarFrame } from '../services/processor/ImageProcessor';
+import { DEFAULT_PROCESSOR_CONFIG, type ProcessedRadarFrame } from '../services/processor/ImageProcessor';
 import { clearStoredLocation, loadRememberPreference, loadStoredLocation, saveRememberPreference, saveStoredLocation } from '../services/location';
 import { AlertEngine, assessPrecipitationFootprint, precipitationPixelRectangles, precipitationRectangleGeoRing, DEFAULT_ALERT_CONFIG, MIN_APPROACH_SPEED_KMH, SoundAlertPlayer, isHailActionable, type CellAlert } from '../services/alerts';
 import { trackCellSequence } from '../services/tracking/CellTracker';
@@ -22,6 +22,16 @@ const INTEREST_RADIUS_KM = 100;
 
 interface UserLocation { point: GeoPoint; accuracyMeters: number; source: 'gps' | 'manual'; }
 interface LocationReflectivity { frameId: string; status: 'loading' | 'sampled' | 'error'; dbz: number | null; }
+type PointImpactStatus = 'NONE' | 'PRECIPITATION' | 'STRONG_ECHO' | 'INTENSE_CORE';
+interface PointImpactState { status: PointImpactStatus; clearFrames: number; lastFrameId: string | null; targetKey: string | null; lastDbz: number | null; }
+
+function classifyPointImpact(dbz: number | null): PointImpactStatus {
+  if (dbz === null) return 'NONE';
+  if (dbz >= DEFAULT_ALERT_CONFIG.highDbz) return 'INTENSE_CORE';
+  if (dbz >= DEFAULT_ALERT_CONFIG.minDbz) return 'STRONG_ECHO';
+  if (dbz >= DEFAULT_PROCESSOR_CONFIG.precipitationMinDbz) return 'PRECIPITATION';
+  return 'NONE';
+}
 
 function RadarMap({ imageUrl, cells, precipitationCells, imageDimensions, selectedCellId, onSelect, userLocation, pickLocation, onMapPick, projection, projectionStart, centerVersion }: { imageUrl: string | null; cells: ReturnType<typeof trackCellSequence>[number]['activeCells']; precipitationCells: ReturnType<typeof trackCellSequence>[number]['activeCells']; imageDimensions: { width: number; height: number }; selectedCellId: string | null; onSelect: (id: string) => void; userLocation: UserLocation | null; pickLocation: boolean; onMapPick: (point: GeoPoint) => void; projection: CellAlert['projection'] | null; projectionStart: GeoPoint | null; centerVersion: number }) {
   const mapRef = useRef<L.Map | null>(null);
@@ -143,6 +153,7 @@ export function App() {
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
   const [locationReflectivity, setLocationReflectivity] = useState<LocationReflectivity | null>(null);
+  const [pointImpact, setPointImpact] = useState<PointImpactState>({ status: 'NONE', clearFrames: 0, lastFrameId: null, targetKey: null, lastDbz: null });
   const [locationMessage, setLocationMessage] = useState('La ubicación solo se consulta cuando pulsas el botón.');
   const [isLocating, setIsLocating] = useState(false);
   const [pickLocation, setPickLocation] = useState(false);
@@ -259,6 +270,11 @@ export function App() {
     || calculateDistanceKm(cell.positionGeo, userLocation.point) - Math.min(25, Math.sqrt(Math.max(0, cell.currentCore.areaKm2) / Math.PI)) <= INTEREST_RADIUS_KM
     || cell.cellId === precipitationAssessment.cell?.cellId));
   const hasDirectPrecipitationEcho = sampledDbz !== null && sampledDbz >= 20 && (!isLive || snapshot.isDataFreshForAlerts);
+  const targetKey = userLocation ? `${userLocation.point.lat.toFixed(5)},${userLocation.point.lon.toFixed(5)}` : null;
+  const livePointImpactStatus = isLive && snapshot.isDataFreshForAlerts && pointImpact.targetKey === targetKey ? pointImpact.status : 'NONE';
+  const pointImpactStatus: PointImpactStatus = isLive ? livePointImpactStatus : classifyPointImpact(sampledDbz);
+  const pointImpactRecentlyClearing = isLive && snapshot.isDataFreshForAlerts
+    && pointImpact.targetKey === targetKey && pointImpact.status !== 'NONE' && pointImpact.clearFrames > 0;
   const directPointRisk = sampledDbz === null || sampledDbz < DEFAULT_ALERT_CONFIG.minDbz || !snapshot.isDataFreshForAlerts || !isLive
     ? 'NONE'
     : sampledDbz >= DEFAULT_ALERT_CONFIG.criticalDbz ? 'CRITICAL'
@@ -283,11 +299,51 @@ export function App() {
   }, [activeFrame?.frameId, userLocation, isPlaying, storage, processor]);
 
   useEffect(() => {
+    if (!isLive) return;
+    if (!userLocation || !snapshot.isDataFreshForAlerts) {
+      setPointImpact((previous) => previous.status === 'NONE' && previous.lastDbz === null && previous.targetKey === null && previous.lastFrameId === null
+        ? previous
+        : { status: 'NONE', clearFrames: 0, lastFrameId: null, targetKey: null, lastDbz: null });
+      return;
+    }
+    if (!activeFrame || !locationReflectivity || locationReflectivity.frameId !== activeFrame.frameId || locationReflectivity.status !== 'sampled') return;
+    const frameId = activeFrame.frameId;
+    const currentTargetKey = `${userLocation.point.lat.toFixed(5)},${userLocation.point.lon.toFixed(5)}`;
+    const observedStatus = classifyPointImpact(locationReflectivity.dbz);
+    setPointImpact((previous) => {
+      const prior = previous.targetKey === currentTargetKey
+        ? previous
+        : { status: 'NONE' as const, clearFrames: 0, lastFrameId: null, targetKey: currentTargetKey, lastDbz: null };
+      if (prior.lastFrameId === frameId) return prior;
+      if (observedStatus !== 'NONE') {
+        return { status: observedStatus, clearFrames: 0, lastFrameId: frameId, targetKey: currentTargetKey, lastDbz: locationReflectivity.dbz };
+      }
+      if (prior.status === 'NONE') {
+        return { ...prior, clearFrames: 0, lastFrameId: frameId, targetKey: currentTargetKey };
+      }
+      const clearFrames = prior.clearFrames + 1;
+      return clearFrames >= 2
+        ? { status: 'NONE', clearFrames: 0, lastFrameId: frameId, targetKey: currentTargetKey, lastDbz: null }
+        : { ...prior, clearFrames, lastFrameId: frameId, targetKey: currentTargetKey };
+    });
+  }, [userLocation, isLive, snapshot.isDataFreshForAlerts, activeFrame?.frameId, locationReflectivity]);
+
+  useEffect(() => {
     if (!soundEnabled || !snapshot.isDataFreshForAlerts || !userLocation || !isLive) return;
     let anotherAlertPlayed = false;
     for (const alert of alerts) {
       if (alertEngine.shouldNotify(alert, 'APPROACH')) { void soundPlayer.play(); anotherAlertPlayed = true; }
       if (alertEngine.shouldNotify(alert, 'HAIL')) { void soundPlayer.play(); anotherAlertPlayed = true; }
+    }
+    if (!anotherAlertPlayed && (pointImpactStatus === 'INTENSE_CORE' || pointImpactStatus === 'STRONG_ECHO')) {
+      const category = 'POINT_IMPACT';
+      const lastPlayedAt = precipitationSoundCooldowns.current.get(category) ?? 0;
+      const now = Date.now();
+      if (now - lastPlayedAt >= DEFAULT_ALERT_CONFIG.cooldownMinutes * 60_000) {
+        precipitationSoundCooldowns.current.set(category, now);
+        void soundPlayer.play();
+        anotherAlertPlayed = true;
+      }
     }
     if (!anotherAlertPlayed && (precipitationAssessment.status === 'APPROACHING' || precipitationAssessment.status === 'OVER_AREA')) {
       const category = precipitationAssessment.status;
@@ -298,7 +354,7 @@ export function App() {
         void soundPlayer.play();
       }
     }
-  }, [alerts, alertEngine, precipitationAssessment, soundEnabled, snapshot.isDataFreshForAlerts, soundPlayer, userLocation, isLive]);
+  }, [alerts, alertEngine, pointImpactStatus, precipitationAssessment, soundEnabled, snapshot.isDataFreshForAlerts, soundPlayer, userLocation, isLive]);
 
   useEffect(() => {
     if (!isPlaying || processed.length < 2) return;
@@ -420,9 +476,41 @@ export function App() {
               : `Eco débil de ${sampledDbz} dBZ en tu punto; debajo del umbral inicial de ${DEFAULT_ALERT_CONFIG.minDbz} dBZ. Los núcleos seguidos se identifican desde 45 dBZ.`
         : 'Sin eco detectable en el píxel exacto de tu ubicación.';
 
-  const heroTone = !userLocation || !isLive ? 'neutral' : !snapshot.isDataFreshForAlerts ? 'neutral' : focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'danger' : focusedAlert?.proximity === 'NEARBY' ? 'warn' : 'safe';
-  const heroTitle = !isLive ? 'Revisando radar histórico' : !userLocation ? 'Activá tu ubicación' : !snapshot.isDataFreshForAlerts ? 'Esperando datos recientes' : focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta sobre tu zona' : focusedAlert?.proximity === 'APPROACHING' ? focusedAlert.etaMinutes === null ? 'Tormenta se aproxima' : `Llega en ~${focusedAlert.etaMinutes} min` : focusedAlert?.proximity === 'NEARBY' ? `Celda a ${Math.round(focusedAlert.distanceToTargetKm ?? 0)} km` : 'Todo tranquilo';
-  const heroDetails = focusedCell ? `${focusedCell.currentCore.maxDbz} dBZ · ${focusedCell.directionLabel}${focusedCell.speedKmH === null ? '' : ` a ${Math.round(focusedCell.speedKmH)} km/h`}` : snapshot.statusMessage;
+  const heroTone = !userLocation || !isLive ? 'neutral' : !snapshot.isDataFreshForAlerts ? 'neutral'
+    : pointImpactStatus === 'INTENSE_CORE' || pointImpactStatus === 'STRONG_ECHO' ? 'danger'
+      : pointImpactStatus === 'PRECIPITATION' || pointImpactRecentlyClearing ? 'warn'
+        : focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'danger' : focusedAlert?.proximity === 'NEARBY' ? 'warn' : 'safe';
+  const heroTitle = !isLive ? 'Revisando radar histórico' : !userLocation ? 'Activá tu ubicación' : !snapshot.isDataFreshForAlerts ? 'Esperando datos recientes'
+    : pointImpactRecentlyClearing ? 'Impacto reciente en tu punto'
+      : pointImpactStatus === 'INTENSE_CORE' ? 'Núcleo intenso sobre tu punto'
+        : pointImpactStatus === 'STRONG_ECHO' ? 'Eco fuerte sobre tu punto'
+          : pointImpactStatus === 'PRECIPITATION' ? 'Precipitación sobre tu punto'
+            : focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta sobre tu zona' : focusedAlert?.proximity === 'APPROACHING' ? focusedAlert.etaMinutes === null ? 'Tormenta se aproxima' : `Llega en ~${focusedAlert.etaMinutes} min` : focusedAlert?.proximity === 'NEARBY' ? `Celda a ${Math.round(focusedAlert.distanceToTargetKm ?? 0)} km` : 'Todo tranquilo';
+  const pointDbzForDetails = isLive ? sampledDbz ?? pointImpact.lastDbz : sampledDbz;
+  const heroDetails = pointImpactStatus !== 'NONE' || pointImpactRecentlyClearing
+    ? `${pointDbzForDetails !== null ? `${pointDbzForDetails} dBZ · ` : ''}${pointImpactRecentlyClearing ? 'última detección en tu punto' : pointImpactStatus === 'INTENSE_CORE' ? 'umbral de núcleo intenso' : pointImpactStatus === 'STRONG_ECHO' ? 'eco fuerte' : 'eco de precipitación'}`
+    : focusedCell ? `${focusedCell.currentCore.maxDbz} dBZ · ${focusedCell.directionLabel}${focusedCell.speedKmH === null ? '' : ` a ${Math.round(focusedCell.speedKmH)} km/h`}` : snapshot.statusMessage;
+  const pointImpactTitle = pointImpactRecentlyClearing ? 'Impacto reciente en tu punto'
+    : pointImpactStatus === 'INTENSE_CORE' ? 'Núcleo intenso sobre tu punto'
+      : pointImpactStatus === 'STRONG_ECHO' ? 'Eco fuerte sobre tu punto'
+        : pointImpactStatus === 'PRECIPITATION' ? 'Precipitación sobre tu punto' : null;
+  const alertPanelTitle = pointImpactTitle
+    ?? (focusedAlert?.proximity === 'OVER_AREA' ? 'Núcleo intenso sobre tu zona' : focusedAlert?.proximity === 'APPROACHING' ? 'Núcleo en trayectoria a tu zona' : 'Seguimiento de núcleos intensos');
+  const alertPanelBadge = userLocation && isLive && !snapshot.isDataFreshForAlerts ? 'SIN DATOS'
+    : pointImpactRecentlyClearing ? 'IMPACTO RECIENTE'
+      : pointImpactStatus === 'INTENSE_CORE' ? 'NÚCLEO SOBRE PUNTO'
+        : pointImpactStatus === 'STRONG_ECHO' ? 'ECO FUERTE EN PUNTO'
+          : pointImpactStatus === 'PRECIPITATION' ? 'ECO EN TU PUNTO'
+            : focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA DE NÚCLEO';
+  const pointDataUnavailable = userLocation && isLive && !snapshot.isDataFreshForAlerts;
+  const alertPanelBadgeClass = pointDataUnavailable ? 'risk-none'
+    : pointImpactStatus === 'INTENSE_CORE' ? 'risk-high'
+      : pointImpactStatus === 'STRONG_ECHO' || pointImpactRecentlyClearing ? 'risk-moderate'
+        : pointImpactStatus === 'PRECIPITATION' ? 'risk-low'
+          : focusedAlert?.proximity === 'OVER_AREA' || focusedAlert?.proximity === 'APPROACHING' ? 'risk-high' : 'risk-none';
+  const alertPanelEyebrow = pointDataUnavailable ? 'ESTADO DE TU PUNTO'
+    : pointImpactRecentlyClearing ? 'IMPACTO RECIENTE · EN CONFIRMACIÓN'
+      : pointImpactStatus !== 'NONE' ? 'REFLECTIVIDAD EN TU PUNTO' : 'ALERTA · NÚCLEO INTENSO';
   const previousHeroTone = useRef(heroTone);
   useEffect(() => {
     if (heroTone !== previousHeroTone.current && (heroTone === 'warn' || heroTone === 'danger') && snapshot.isDataFreshForAlerts && isLive && userLocation && typeof navigator.vibrate === 'function') navigator.vibrate(80);
@@ -498,11 +586,12 @@ export function App() {
           {!isLive && <small className="observation-time">Lectura histórica · {activeTime}; sin notificación sonora.</small>}
         </section>
         <section className="panel-card risk-card">
-          <div className="section-heading"><div><p className="eyebrow">ALERTA · NÚCLEO INTENSO</p><h2>{focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'Núcleo en trayectoria a tu zona' : 'Seguimiento de núcleos intensos'}</h2></div><span className={`risk-badge ${focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'risk-high' : 'risk-none'}`}>{focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA DE NÚCLEO'}</span></div>
+          <div className="section-heading"><div><p className="eyebrow">{alertPanelEyebrow}</p><h2>{alertPanelTitle}</h2></div><span className={`risk-badge ${alertPanelBadgeClass}`}>{alertPanelBadge}</span></div>
           {!isLive && <p className="historical-note">Lectura retrospectiva del frame {selectedIndex + 1}/{processed.length}; no activa sonidos. <button type="button" onClick={goLive}>IR A ACTUAL</button></p>}
           {userLocation && <p className={`situation ${directPointRisk !== 'NONE' ? 'situation-over_area' : 'situation-unknown'}`}>{pointObservation}<small className="observation-time">Reflectividad puntual · {activeTime}</small></p>}
           {focusedAlert && focusedCell ? <><p className={`cell-situation situation-${focusedAlert.proximity.toLowerCase()}`}>{!isLive && 'Histórico · '}{userLocation ? `Seguimiento ${focusedCell.cellId}: ${cellSituation}` : cellSituation}</p>{focusedAlert.distanceToTargetKm !== null && <p className="distance-note">Distancia estimada del núcleo: {focusedAlert.distanceToTargetKm.toFixed(1)} km</p>}<div className="projection-row">{focusedAlert.projection.positions.map((position) => <div key={position.minutes}><small>+{position.minutes} min</small><b>{userLocation ? `${calculateDistanceKm(position.center, userLocation.point).toFixed(1)} km` : `${position.center.lat.toFixed(2)}°, ${position.center.lon.toFixed(2)}°`}</b><span>{userLocation ? 'distancia estimada del núcleo' : `±${Math.round(position.radiusKm)} km`}{userLocation ? ` · ±${Math.round(position.radiusKm)} km` : ''}</span></div>)}</div><div className="confidence-row"><span>Confianza del seguimiento</span><b>{focusedAlert.confidence === 'HIGH' ? 'Alta' : focusedAlert.confidence === 'MEDIUM' ? 'Media' : 'Baja'}</b></div></> : !userLocation && <p className="muted">Activa tu ubicación para ver si una tormenta se acerca a tu zona.</p>}
-          {userLocation && !focusedAlert && <p className="muted">{!isLive ? 'Vuelve a la imagen actual para consultar la aproximación.' : !snapshot.isDataFreshForAlerts ? 'Sin datos recientes para evaluar una aproximación.' : 'No hay celdas detectadas que se proyecten hacia tu zona en los próximos 45 minutos.'}</p>}
+          {pointImpactRecentlyClearing && <p className="muted">No se detectó eco en este cuadro. Mantengo el aviso hasta confirmar su ausencia en un segundo cuadro consecutivo.</p>}
+          {userLocation && !focusedAlert && pointImpactStatus === 'NONE' && !pointImpactRecentlyClearing && <p className="muted">{!isLive ? 'Vuelve a la imagen actual para consultar la aproximación.' : !snapshot.isDataFreshForAlerts ? 'Sin datos recientes para evaluar una aproximación.' : 'No hay celdas detectadas que se proyecten hacia tu zona en los próximos 45 minutos.'}</p>}
           <p className="muted">La trayectoria es una estimación lineal, no un pronóstico garantizado.</p>
         </section>
         <section className="panel-card hail-card">
@@ -516,7 +605,7 @@ export function App() {
         </section>
         {ENABLE_WEATHER_WIDGETS && <section className="panel-card weather-slot" aria-label="Métricas meteorológicas"><h2>Pronóstico y condiciones</h2><div className="weather-hours"><b>Pronóstico por hora</b><div /></div><div className="weather-metrics"><b>Viento</b><b>Humedad</b><b>Presión</b><b>Punto de rocío</b></div></section>}
         {installPrompt && <button type="button" className="button panel-install" onClick={() => void installApp()}>Instalar app</button>}
-        <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Aproximación o impacto de huella y potencial granicero</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
+        <section className="panel-card sound-card"><div><b>Alertas sonoras</b><small>Eco fuerte en el punto, aproximación e indicio granicero</small></div><button className={`toggle ${soundEnabled ? 'on' : ''}`} aria-label="Alternar sonido" aria-pressed={soundEnabled} onClick={() => setSoundEnabled(!soundEnabled)}><i /></button></section>
         <footer className="panel-card sheet-source"><b>Fuente: Dirección de Contingencias Climáticas de Mendoza</b><span>Las trayectorias son estimaciones lineales; no son pronósticos oficiales.</span></footer>
       </aside>
     </section>
