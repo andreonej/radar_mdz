@@ -14,7 +14,8 @@ import {
   type DetectedStormCore,
   type ProcessedRadarFrame,
 } from '../../services/processor';
-import { CellTracker, trackCellSequence } from '../../services/tracking';
+import { CellTracker, computeSmoothedKinematics, trackCellSequence } from '../../services/tracking';
+import type { CellObservation } from '../../services/tracking/CellTracker';
 
 function makeSyntheticCore(params: {
   centerLat: number;
@@ -145,6 +146,52 @@ function decodePngRgba(filePath: string): { width: number; height: number; rgba:
   }
   return { width, height, rgba: recon };
 }
+
+describe('computeSmoothedKinematics', () => {
+  const start = { lat: -33, lon: -68.9 };
+  function observations(stepsKm: Array<{ bearingDeg: number; distKm: number }>, stepMinutes = 2): CellObservation[] {
+    let pos = start;
+    const out: CellObservation[] = [];
+    const t0 = Date.parse('2026-12-08T23:00:00.000Z');
+    const push = (idx: number) => out.push({ frameId: `o_${idx}`, timestampUtc: new Date(t0 + idx * stepMinutes * 60_000).toISOString(), centroidPx: { x: 0, y: 0 }, centroidGeo: pos, areaKm2: 20, pixelCount: 20, maxDbz: 55, meanDbz: 45 });
+    push(0);
+    stepsKm.forEach((step, i) => { pos = calculateDestination(pos, step.bearingDeg, step.distKm); push(i + 1); });
+    return out;
+  }
+
+  it('un salto aislado del centroide no genera una velocidad espuria', () => {
+    const obs = observations([{ bearingDeg: 0, distKm: 0 }, { bearingDeg: 0, distKm: 0 }, { bearingDeg: 315, distKm: 12 }, { bearingDeg: 0, distKm: 0 }, { bearingDeg: 0, distKm: 0 }]);
+    const kin = computeSmoothedKinematics(obs, 3);
+    expect(kin.isStationary).toBe(true);
+    expect(kin.speedKmH!).toBeLessThan(3);
+  });
+
+  it('descarta velocidades sostenidas por encima del tope en vez de proyectarlas', () => {
+    const obs = observations(Array.from({ length: 4 }, () => ({ bearingDeg: 90, distKm: 4 }))); // 120 km/h
+    const kin = computeSmoothedKinematics(obs, 3, 90);
+    expect(kin.speedKmH).toBeNull();
+    expect(kin.bearingDeg).toBeNull();
+    expect(kin.directionLabel).toBe('Sin vector fiable');
+    expect(kin.unreliableReason).toContain('descartada');
+  });
+
+  it('descarta el rumbo cuando el centroide va y viene sin avanzar', () => {
+    const obs = observations([{ bearingDeg: 90, distKm: 1.3 }, { bearingDeg: 270, distKm: 1.3 }, { bearingDeg: 90, distKm: 1.3 }, { bearingDeg: 270, distKm: 1 }, { bearingDeg: 90, distKm: 1.3 }]);
+    const kin = computeSmoothedKinematics(obs, 3);
+    expect(kin.speedKmH).toBeNull();
+    expect(kin.unreliableReason).toContain('inconsistente');
+  });
+
+  it('estima bien un movimiento constante (rumbo NE, 40 km/h)', () => {
+    const obs = observations(Array.from({ length: 5 }, () => ({ bearingDeg: 45, distKm: 40 * (2 / 60) })));
+    const kin = computeSmoothedKinematics(obs, 3);
+    expect(kin.speedKmH!).toBeGreaterThan(38);
+    expect(kin.speedKmH!).toBeLessThan(42);
+    expect(kin.bearingDeg!).toBeGreaterThan(43);
+    expect(kin.bearingDeg!).toBeLessThan(47);
+    expect(kin.unreliableReason).toBeNull();
+  });
+});
 
 describe('CellTracker', () => {
   it('calcula velocidad y rumbo reales respetando intervalos temporales irregulares en movimiento constante', () => {

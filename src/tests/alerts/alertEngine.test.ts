@@ -50,7 +50,7 @@ describe('AlertEngine con ubicación del usuario', () => {
 
   it('no estima ETA ni marca aproximación si la trayectoria pasa de largo fuera del radio de impacto', () => {
     // Celda ~55 km al oeste-sudoeste del usuario, rumbo 135° (SE): se acerca un poco pero pasa a >30 km.
-    const cell = makeCell({ positionGeo: { lat: -34.2, lon: -68.5 }, bearingDeg: 135, speedKmH: 40, currentCore: { areaKm2: 25, maxDbz: 58, bboxGeo: { south: -34.21, west: -68.51, north: -34.19, east: -68.49 } } as TrackedCell['currentCore'], history: [{}, {}] as TrackedCell['history'] });
+    const cell = makeCell({ positionGeo: { lat: -34.2, lon: -68.5 }, bearingDeg: 135, speedKmH: 40, currentCore: { areaKm2: 25, maxDbz: 58, bboxGeo: { south: -34.21, west: -68.51, north: -34.19, east: -68.49 } } as TrackedCell['currentCore'], history: [{}, {}, {}] as TrackedCell['history'] });
     const alert = new AlertEngine().evaluateCell(cell, now, true, { lat: -33.9, lon: -68.1 });
     expect(alert.proximity).not.toBe('APPROACHING');
     expect(alert.etaMinutes).toBeNull();
@@ -66,7 +66,7 @@ describe('AlertEngine con ubicación del usuario', () => {
   });
 
   it('solo considera potencial de granizo accionable si la celda está sobre la zona o se dirige a ella', () => {
-    const hailCell = (position: { lat: number; lon: number }) => makeCell({ positionGeo: position, currentCore: { areaKm2: 25, maxDbz: 58, bboxGeo: { south: position.lat - 0.01, west: position.lon - 0.01, north: position.lat + 0.01, east: position.lon + 0.01 } } as TrackedCell['currentCore'], history: [{}, {}] as TrackedCell['history'] });
+    const hailCell = (position: { lat: number; lon: number }) => makeCell({ positionGeo: position, currentCore: { areaKm2: 25, maxDbz: 58, bboxGeo: { south: position.lat - 0.01, west: position.lon - 0.01, north: position.lat + 0.01, east: position.lon + 0.01 } } as TrackedCell['currentCore'], history: [{}, {}, {}] as TrackedCell['history'] });
     const engine = new AlertEngine();
     const approaching = engine.evaluateCell(hailCell({ lat: -34.3, lon: -68 }), now, true, { lat: -34, lon: -68 });
     expect(approaching.hailSignal).toBe('POTENTIAL');
@@ -74,5 +74,12 @@ describe('AlertEngine con ubicación del usuario', () => {
     const far = engine.evaluateCell(hailCell({ lat: -36, lon: -68 }), now, true, { lat: -34, lon: -68 });
     expect(far.hailSignal).toBe('POTENTIAL');
     expect(isHailActionable(far)).toBe(false);
+  });
+
+  it('no marca potencial de granizo con solo 2 cuadros de historial', () => {
+    const cell = makeCell({ currentCore: { areaKm2: 25, maxDbz: 62, bboxGeo: { south: -34.31, west: -68.01, north: -34.29, east: -67.99 } } as TrackedCell['currentCore'], history: [{}, {}] as TrackedCell['history'] });
+    const alert = new AlertEngine().evaluateCell(cell, now, true, { lat: -34, lon: -68 });
+    expect(alert.hailSignal).toBe('INSUFFICIENT');
+    expect(isHailActionable(alert)).toBe(false);
   });
 });

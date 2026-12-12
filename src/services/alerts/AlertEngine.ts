@@ -8,7 +8,7 @@ export type ProximityStatus = 'OVER_AREA' | 'APPROACHING' | 'RECEDING' | 'NEARBY
 export type HailSignal = 'POTENTIAL' | 'INSUFFICIENT' | 'NONE';
 export interface CellAlert { cellId: string; risk: AlertRiskLevel; hailSignal: HailSignal; movement: MovementTrend; proximity: ProximityStatus; distanceToTargetKm: number | null; etaMinutes: number | null; confidence: TrackedCell['trackingConfidence']; projection: CellProjection; reasons: string[]; evaluatedAtUtc: string; }
 export interface AlertEngineConfig { referencePoint: GeoPoint; cooldownMinutes: number; minConfidence: TrackedCell['trackingConfidence']; minDbz: number; highDbz: number; criticalDbz: number; hailPotentialDbz: number; hailMinObservations: number; nearRadiusKm: number; impactRadiusKm: number; }
-export const DEFAULT_ALERT_CONFIG: AlertEngineConfig = { referencePoint: { lat: -34, lon: -68 }, cooldownMinutes: 15, minConfidence: 'LOW', minDbz: 35, highDbz: 45, criticalDbz: 60, hailPotentialDbz: 55, hailMinObservations: 2, nearRadiusKm: 60, impactRadiusKm: 10 };
+export const DEFAULT_ALERT_CONFIG: AlertEngineConfig = { referencePoint: { lat: -34, lon: -68 }, cooldownMinutes: 15, minConfidence: 'LOW', minDbz: 35, highDbz: 45, criticalDbz: 60, hailPotentialDbz: 55, hailMinObservations: 3, nearRadiusKm: 60, impactRadiusKm: 10 };
 const CONFIDENCE_RANK = { LOW: 0, MEDIUM: 1, HIGH: 2 } as const;
 const RISK_RANK: Record<AlertRiskLevel, number> = { NONE: 0, LOW: 1, MODERATE: 2, HIGH: 3, CRITICAL: 4 };
 

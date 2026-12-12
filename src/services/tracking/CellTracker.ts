@@ -83,6 +83,8 @@ export interface CellTrackerConfig {
   maxCoastMinutes: number;
   /** Umbral debajo del cual se considera celda estacionaria (km/h) */
   stationarySpeedKmH: number;
+  /** Velocidad máxima (km/h) para confiar en el vector de movimiento; por encima se descarta como reconfiguración de núcleo */
+  maxReliableSpeedKmH: number;
   /** Score mínimo [0..1] para aceptar una asociación 1-a-1 */
   minMatchScore: number;
   /** Margen de ambigüedad entre mejor y segundo mejor candidato */
@@ -96,6 +98,7 @@ export const DEFAULT_TRACKER_CONFIG: CellTrackerConfig = {
   baseSearchRadiusKm: 5,
   maxCoastMinutes: 8,
   stationarySpeedKmH: 3,
+  maxReliableSpeedKmH: 90,
   minMatchScore: 0.36,
   ambiguityScoreMargin: 0.08,
   maxHistoryLength: 15,
@@ -252,59 +255,87 @@ function scorePair(
   };
 }
 
-function computeSmoothedKinematics(
-  history: CellObservation[],
-  stationarySpeedKmH: number
-): {
+export interface SmoothedKinematics {
   speedKmH: number | null;
   bearingDeg: number | null;
   directionLabel: string;
   isStationary: boolean;
-} {
+  /** Motivo por el que el vector se descartó (velocidad/rumbo no fiables); null si es fiable o no aplica. */
+  unreliableReason: string | null;
+}
+
+/** Ventana de observaciones recientes usadas para estimar el movimiento. */
+const KINEMATICS_WINDOW = 6;
+/** Eficiencia mínima de trayectoria (|desplazamiento neto| / recorrido total) para aceptar el rumbo. */
+const MIN_PATH_EFFICIENCY = 0.3;
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((x, y) => x - y);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Velocidad y rumbo robustos: mediana de las velocidades paso a paso en una ventana reciente.
+ * Un salto aislado del centroide (por reconfiguración del núcleo) no domina el resultado, y los vectores
+ * implausibles o erráticos se descartan en vez de proyectarse.
+ */
+export function computeSmoothedKinematics(
+  history: CellObservation[],
+  stationarySpeedKmH: number,
+  maxReliableSpeedKmH: number = DEFAULT_TRACKER_CONFIG.maxReliableSpeedKmH
+): SmoothedKinematics {
   if (history.length < 2) {
-    return {
-      speedKmH: null,
-      bearingDeg: null,
-      directionLabel: 'Sin vector (1 frame)',
-      isStationary: false,
-    };
+    return { speedKmH: null, bearingDeg: null, directionLabel: 'Sin vector (1 frame)', isStationary: false, unreliableReason: null };
   }
 
-  // Usar ventana reciente (hasta 4 observaciones) desde el extremo más antiguo al más reciente
-  // para reducir el ruido de cuantización de píxeles manteniendo respuesta a cambios reales.
-  const windowStartIdx = Math.max(0, history.length - 4);
-  const anchor = history[windowStartIdx]!;
-  const latest = history[history.length - 1]!;
-
-  const dtHours = (toEpochMs(latest.timestampUtc) - toEpochMs(anchor.timestampUtc)) / 3_600_000;
-  if (dtHours <= 0) {
-    return {
-      speedKmH: null,
-      bearingDeg: null,
-      directionLabel: 'Intervalo temporal inválido',
-      isStationary: false,
-    };
+  const window = history.slice(-KINEMATICS_WINDOW);
+  const eastKmH: number[] = [];
+  const northKmH: number[] = [];
+  let pathKm = 0;
+  let netEastKm = 0;
+  let netNorthKm = 0;
+  for (let i = 1; i < window.length; i += 1) {
+    const from = window[i - 1]!;
+    const to = window[i]!;
+    const dtHours = (toEpochMs(to.timestampUtc) - toEpochMs(from.timestampUtc)) / 3_600_000;
+    if (dtHours <= 0) continue;
+    const distKm = calculateDistanceKm(from.centroidGeo, to.centroidGeo);
+    const bearingRad = (calculateBearing(from.centroidGeo, to.centroidGeo) * Math.PI) / 180;
+    const eastKm = distKm * Math.sin(bearingRad);
+    const northKm = distKm * Math.cos(bearingRad);
+    eastKmH.push(eastKm / dtHours);
+    northKmH.push(northKm / dtHours);
+    pathKm += distKm;
+    netEastKm += eastKm;
+    netNorthKm += northKm;
   }
 
-  const distKm = calculateDistanceKm(anchor.centroidGeo, latest.centroidGeo);
-  const speedKmH = distKm / dtHours;
-
-  if (speedKmH < stationarySpeedKmH || distKm < 0.25) {
-    return {
-      speedKmH,
-      bearingDeg: null,
-      directionLabel: 'Estacionaria',
-      isStationary: true,
-    };
+  if (eastKmH.length === 0) {
+    return { speedKmH: null, bearingDeg: null, directionLabel: 'Intervalo temporal inválido', isStationary: false, unreliableReason: null };
   }
 
-  const bearingDeg = calculateBearing(anchor.centroidGeo, latest.centroidGeo);
-  return {
-    speedKmH,
-    bearingDeg,
-    directionLabel: bearingToCardinalEs(bearingDeg),
-    isStationary: false,
-  };
+  const medEast = median(eastKmH);
+  const medNorth = median(northKmH);
+  const speedKmH = Math.hypot(medEast, medNorth);
+  const netDistKm = Math.hypot(netEastKm, netNorthKm);
+
+  if (speedKmH < stationarySpeedKmH || netDistKm < 0.25) {
+    return { speedKmH, bearingDeg: null, directionLabel: 'Estacionaria', isStationary: true, unreliableReason: null };
+  }
+
+  const unreliable = (reason: string): SmoothedKinematics => ({
+    speedKmH: null, bearingDeg: null, directionLabel: 'Sin vector fiable', isStationary: false, unreliableReason: reason,
+  });
+  if (speedKmH > maxReliableSpeedKmH) {
+    return unreliable(`Velocidad aparente de ${Math.round(speedKmH)} km/h descartada (posible reconfiguración de núcleo)`);
+  }
+  if (eastKmH.length >= 3 && pathKm > 0 && netDistKm / pathKm < MIN_PATH_EFFICIENCY) {
+    return unreliable('Rumbo inconsistente entre cuadros consecutivos');
+  }
+
+  const bearingDeg = (Math.atan2(medEast, medNorth) * 180 / Math.PI + 360) % 360;
+  return { speedKmH, bearingDeg, directionLabel: bearingToCardinalEs(bearingDeg), isStationary: false, unreliableReason: null };
 }
 
 function evaluateConfidence(params: {
@@ -514,7 +545,7 @@ export class CellTracker {
         meanDbz: det.meanDbz,
       };
       const newHistory = [...prevCell.history, obs].slice(-this.config.maxHistoryLength);
-      const kin = computeSmoothedKinematics(newHistory, this.config.stationarySpeedKmH);
+      const kin = computeSmoothedKinematics(newHistory, this.config.stationarySpeedKmH, this.config.maxReliableSpeedKmH);
 
       const trendAnchor = newHistory[Math.max(0, newHistory.length - 4)] ?? obs;
       const maxDbzDelta = det.maxDbz - trendAnchor.maxDbz;
@@ -533,10 +564,8 @@ export class CellTracker {
       if (gapMinutes > 4.5) {
         ambiguities.push(`Salto temporal de ${gapMinutes.toFixed(1)} min entre detecciones`);
       }
-      if (kin.speedKmH !== null && kin.speedKmH > this.config.maxStormSpeedKmH) {
-        ambiguities.push(
-          `Velocidad aparente elevada (${Math.round(kin.speedKmH)} km/h; posible reconfiguración de núcleo)`
-        );
+      if (kin.unreliableReason !== null) {
+        ambiguities.push(kin.unreliableReason);
       }
       if (mergedChildren.length > 0) {
         ambiguities.push(`Fusión con celda(s): ${mergedChildren.join(', ')}`);

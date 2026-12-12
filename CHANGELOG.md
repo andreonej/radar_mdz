@@ -77,3 +77,12 @@
 - La tarjeta y el sonido de potencial granicero solo aplican a celdas sobre la zona o con trayectoria hacia ella (`isHailActionable`); antes el sonido no verificaba proximidad.
 ### Agregado
 - 3 tests de regresión (celda que pasa de largo, tope del ETA, relevancia del granizo).
+
+## Cinemática robusta y avisos de granizo más estrictos (2026-12-12)
+### Corregido
+- Velocidad y rumbo de celdas: ahora se estiman con la mediana de las velocidades paso a paso en una ventana de hasta 6 observaciones, en lugar del desplazamiento entre la observación más vieja y la más nueva. Un salto aislado del centroide ya no produce una velocidad espuria.
+- Se descartan los vectores no fiables (velocidad > 90 km/h o rumbo inconsistente entre cuadros): la celda queda "Sin vector fiable" y se registra el motivo en `ambiguityReasons`.
+- El potencial de granizo requiere ≥ 3 cuadros de historial (antes 2).
+- No se dibuja la proyección en modo histórico, ni cuando la celda es estacionaria o no tiene vector fiable.
+### Agregado
+- `maxReliableSpeedKmH` en la configuración del tracker; `computeSmoothedKinematics` exportada; 5 tests nuevos.
