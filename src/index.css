@@ -152,3 +152,6 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 }
 @media (prefers-reduced-motion: no-preference) { .risk-card:has(.risk-high) { animation: alert-glow 3s ease-in-out infinite; } @keyframes alert-glow { 50% { box-shadow: 0 12px 35px #f43f5e22, 0 0 24px #f43f5e1c; } } }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+
+.remember-toggle { display: flex; align-items: center; gap: 10px; margin-top: 12px; color: var(--text-muted); font-size: 14px; }
+.remember-toggle input { width: 18px; height: 18px; accent-color: var(--accent-safe); }

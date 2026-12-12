@@ -5,6 +5,7 @@ import { defaultRadarConfig } from '../config/radarConfig';
 import { calculateDistanceKm, DEFAULT_RADAR_BOUNDS, type GeoPoint } from '../services/geography';
 import { ImageProcessorClient } from '../services/processor/ImageProcessorClient';
 import type { ProcessedRadarFrame } from '../services/processor/ImageProcessor';
+import { clearStoredLocation, loadRememberPreference, loadStoredLocation, saveRememberPreference, saveStoredLocation } from '../services/location';
 import { AlertEngine, DEFAULT_ALERT_CONFIG, SoundAlertPlayer, isHailActionable, type CellAlert } from '../services/alerts';
 import { trackCellSequence } from '../services/tracking/CellTracker';
 import { RadarIngestion } from '../services/radar/RadarIngestion';
@@ -16,6 +17,8 @@ const STATUS_LABEL: Record<RadarOperationalStatus, string> = { ONLINE: 'En vivo'
 const STATUS_CLASS: Record<RadarOperationalStatus, string> = { ONLINE: 'status-online', DELAYED: 'status-delayed', OFFLINE: 'status-offline', ERROR: 'status-error' };
 const radarOrigin: GeoPoint = { lat: -34, lon: -68 };
 const ENABLE_WEATHER_WIDGETS = false;
+/** Las celdas más lejanas que esto no ocupan el panel ni el mapa (se pueden mostrar a demanda). */
+const INTEREST_RADIUS_KM = 100;
 
 interface UserLocation { point: GeoPoint; accuracyMeters: number; source: 'gps' | 'manual'; }
 interface LocationReflectivity { frameId: string; status: 'loading' | 'sampled' | 'error'; dbz: number | null; }
@@ -129,6 +132,8 @@ export function App() {
   const [pickLocation, setPickLocation] = useState(false);
   const [sheetLevel, setSheetLevel] = useState<-1 | 0 | 1 | 2>(-1);
   const [showAllCells, setShowAllCells] = useState(false);
+  const [showFarCells, setShowFarCells] = useState(false);
+  const [rememberLocation, setRememberLocation] = useState(() => loadRememberPreference());
   const [centerVersion, setCenterVersion] = useState(0);
   const sheetStartY = useRef<number | null>(null);
   const sheetDragged = useRef(false);
@@ -196,6 +201,16 @@ export function App() {
       || ((alertA?.distanceToTargetKm ?? Infinity) - (alertB?.distanceToTargetKm ?? Infinity))
       || (b.currentCore.maxDbz - a.currentCore.maxDbz);
   });
+  const distanceByCell = new Map(alerts.map((alert) => [alert.cellId, alert.distanceToTargetKm]));
+  const isInInterestZone = (cell: (typeof tracks)[number]) => {
+    if (!userLocation) return true;
+    const distanceKm = distanceByCell.get(cell.cellId);
+    return distanceKm !== undefined && distanceKm !== null && distanceKm <= INTEREST_RADIUS_KM;
+  };
+  const zoneCells = relevantCells.filter(isInInterestZone);
+  const farCellCount = userLocation ? relevantCells.length - zoneCells.length : 0;
+  const listCells = showFarCells ? relevantCells : zoneCells;
+  const mapCells = showFarCells || !userLocation ? tracks : tracks.filter((cell) => isInInterestZone(cell) || cell.cellId === focusedCell?.cellId);
   const hailCandidate = userLocation ? alerts
     .filter((alert) => isHailActionable(alert, 'POTENTIAL'))
     .sort((a, b) => (a.distanceToTargetKm ?? Infinity) - (b.distanceToTargetKm ?? Infinity))[0] ?? null : null;
@@ -257,33 +272,65 @@ export function App() {
   const activeTime = activeFrame ? formatMendozaClock(new Date(activeFrame.timestampUtc), defaultRadarConfig.localTimezone) : latestLabel;
   const historyMinutes = processed.length > 1 ? Math.round((Date.parse(processed.at(-1)!.timestampUtc) - Date.parse(processed[0]!.timestampUtc)) / 60_000) : 0;
 
+  useEffect(() => {
+    if (!rememberLocation) return;
+    const stored = loadStoredLocation();
+    if (stored) {
+      setUserLocation({ point: stored.point, accuracyMeters: stored.accuracyMeters, source: stored.source });
+      setLocationMessage(stored.source === 'gps' ? 'Usando tu última ubicación guardada en este dispositivo.' : 'Usando el punto que elegiste la última vez.');
+    }
+    if (stored?.source === 'manual' || !navigator.geolocation || !navigator.permissions?.query) return;
+    let cancelled = false;
+    // Solo se refresca la posición sin preguntar si el permiso ya fue concedido; nunca se muestra un aviso de permiso por sorpresa.
+    void navigator.permissions.query({ name: 'geolocation' }).then((status) => { if (!cancelled && status.state === 'granted') requestLocation(true); }).catch(() => undefined);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   async function installApp() { if (!installPrompt) return; await installPrompt.prompt(); setInstallPrompt(null); }
 
-  function locateMe() {
-    if (!navigator.geolocation) { setLocationMessage('Este navegador no ofrece geolocalización. Puedes marcar un punto en el mapa.'); return; }
+  function persistLocation(location: UserLocation) {
+    if (rememberLocation) saveStoredLocation(location);
+  }
+
+  function requestLocation(silent = false) {
+    if (!navigator.geolocation) { if (!silent) setLocationMessage('Este navegador no ofrece geolocalización. Puedes marcar un punto en el mapa.'); return; }
     setIsLocating(true);
-    setLocationMessage('Solicitando permiso de ubicación…');
+    setLocationMessage(silent ? 'Actualizando tu ubicación…' : 'Solicitando permiso de ubicación…');
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
-        setUserLocation({ point: { lat: coords.latitude, lon: coords.longitude }, accuracyMeters: coords.accuracy, source: 'gps' });
+        const location: UserLocation = { point: { lat: coords.latitude, lon: coords.longitude }, accuracyMeters: coords.accuracy, source: 'gps' };
+        setUserLocation(location);
+        persistLocation(location);
         setLocationMessage(`Ubicación obtenida con precisión aproximada de ${Math.round(coords.accuracy)} m.`);
         setIsLocating(false);
         setPickLocation(false);
       },
       (error) => {
-        const message = error.code === error.PERMISSION_DENIED ? 'Permiso denegado. Puedes elegir tu ubicación directamente en el mapa.' : 'No se pudo obtener la ubicación. Puedes elegir un punto en el mapa.';
+        const message = silent ? 'No se pudo actualizar la ubicación; se usa la última guardada.'
+          : error.code === error.PERMISSION_DENIED ? 'Permiso denegado. Puedes elegir tu ubicación directamente en el mapa.' : 'No se pudo obtener la ubicación. Puedes elegir un punto en el mapa.';
         setLocationMessage(message);
         setIsLocating(false);
       },
       { enableHighAccuracy: true, maximumAge: 30_000, timeout: 15_000 }
     );
   }
+  function locateMe() { requestLocation(false); }
+
+  function toggleRememberLocation(remember: boolean) {
+    setRememberLocation(remember);
+    saveRememberPreference(remember);
+    if (!remember) clearStoredLocation();
+    else if (userLocation) saveStoredLocation(userLocation);
+  }
 
   const handleMapPick = useCallback((point: GeoPoint) => {
-    setUserLocation({ point, accuracyMeters: 0, source: 'manual' });
+    const location: UserLocation = { point, accuracyMeters: 0, source: 'manual' };
+    setUserLocation(location);
+    if (rememberLocation) saveStoredLocation(location);
     setLocationMessage('Punto elegido manualmente en el mapa.');
     setPickLocation(false);
-  }, []);
+  }, [rememberLocation]);
 
   function seekFrame(index: number) { setIsPlaying(false); setIsLive(index >= processed.length - 1); setSelectedIndex(index); }
   function goLive() { setIsPlaying(false); setIsLive(true); setSelectedIndex(processed.length - 1); }
@@ -356,7 +403,7 @@ export function App() {
     <section className="dashboard">
       <div className="map-panel">
         <div className="map-heading"><div><p className="eyebrow">RADAR DCC · MENDOZA</p><h1>Reflectividad <span>dBZ</span></h1></div><div className="frame-time"><span className="live-dot" />{activeTime}<small>{snapshot.latestFrame ? `Último dato ${formatAgeLabelEs(getAgeMinutes(new Date(snapshot.latestFrame.timestampUtc), new Date()))}` : 'Sin imágenes disponibles'}</small></div></div>
-        <RadarMap imageUrl={previewUrl} cells={tracks} selectedCellId={focusedCell?.cellId ?? selectedCell?.cellId ?? null} onSelect={selectCell} userLocation={userLocation} pickLocation={pickLocation} onMapPick={handleMapPick} projection={isLive && focusedAlert && focusedCell && focusedCell.speedKmH !== null && !focusedCell.isStationary && focusedCell.bearingDeg !== null ? focusedAlert.projection : null} projectionStart={focusedCell?.positionGeo ?? null} centerVersion={centerVersion} />
+        <RadarMap imageUrl={previewUrl} cells={mapCells} selectedCellId={focusedCell?.cellId ?? selectedCell?.cellId ?? null} onSelect={selectCell} userLocation={userLocation} pickLocation={pickLocation} onMapPick={handleMapPick} projection={isLive && focusedAlert && focusedCell && focusedCell.speedKmH !== null && !focusedCell.isStationary && focusedCell.bearingDeg !== null ? focusedAlert.projection : null} projectionStart={focusedCell?.positionGeo ?? null} centerVersion={centerVersion} />
         {userLocation && <button className="center-button" type="button" onClick={() => setCenterVersion((version) => version + 1)} aria-label="Centrar mapa en mi ubicación">◎ <span>Centrar</span></button>}
         <div className="map-legend"><span><i className="legend-echo" />Ecos de precipitación</span><span><i className="legend-cell" />Núcleo identificado</span><span className="legend-scale"><small className="scale-low">10</small><i /><i /><i /><i /><i /><small className="scale-high">60+</small><small className="scale-caption">10 — 60+ dBZ</small></span></div>
         <div className="timeline">
@@ -376,11 +423,12 @@ export function App() {
           <p className="muted">{locationMessage}</p>
           {userLocation && <p className="location-reflectivity">{pointObservation}<small>{activeTime}{!isLive ? ' · histórico' : ''}</small></p>}
           <div className="location-actions"><button type="button" className="button" onClick={locateMe} disabled={isLocating}>{isLocating ? 'Buscando…' : '◎ Ubicarme'}</button><button type="button" className="button" onClick={() => setPickLocation((active) => !active)}>{pickLocation ? 'Cancelar selección' : 'Marcar en mapa'}</button></div>
-          {userLocation && <div className="location-details"><b>{userLocation.source === 'gps' ? 'GPS' : 'Punto manual'} · {userLocation.point.lat.toFixed(4)}, {userLocation.point.lon.toFixed(4)}</b>{userLocation.accuracyMeters > 0 && <span>Precisión ±{Math.round(userLocation.accuracyMeters)} m</span>}<button type="button" onClick={() => { setUserLocation(null); setLocationMessage('Ubicación quitada. La ubicación no se guarda en el dispositivo.'); }}>Quitar ubicación</button></div>}
+          {userLocation && <div className="location-details"><b>{userLocation.source === 'gps' ? 'GPS' : 'Punto manual'} · {userLocation.point.lat.toFixed(4)}, {userLocation.point.lon.toFixed(4)}</b>{userLocation.accuracyMeters > 0 && <span>Precisión ±{Math.round(userLocation.accuracyMeters)} m</span>}<button type="button" onClick={() => { setUserLocation(null); clearStoredLocation(); setLocationMessage('Ubicación quitada de este dispositivo.'); }}>Quitar ubicación</button></div>}
           {pickLocation && <p className="pick-hint">Pulsa sobre el mapa para fijar tu zona.</p>}
-          <small className="privacy-note">La ubicación se mantiene solo en esta sesión; no se guarda ni se envía.</small>
+          <label className="remember-toggle"><input type="checkbox" checked={rememberLocation} onChange={(event) => toggleRememberLocation(event.target.checked)} /> Recordar mi ubicación en este dispositivo</label>
+          <small className="privacy-note">{rememberLocation ? 'La ubicación se guarda solo en este dispositivo para ubicarte al abrir la app; nunca se envía.' : 'La ubicación se mantiene solo en esta sesión; no se guarda ni se envía.'}</small>
         </section>
-        <section className="panel-card cells-card"><div className="section-heading"><div><p className="eyebrow">ANÁLISIS EN VIVO</p><h2>Celdas detectadas <span className="count">{tracks.length}</span></h2></div></div>{tracks.length === 0 ? <div className="empty-state"><span>◌</span><p>No hay núcleos activos en este cuadro.</p><small>La detección requiere ecos de reflectividad sostenidos.</small></div> : <><div className="cell-list">{(showAllCells ? relevantCells : relevantCells.slice(0, 5)).map((cell) => <button key={cell.cellId} className={`cell-row ${selectedCell?.cellId === cell.cellId ? 'selected' : ''}`} onClick={() => setSelectedCellId(cell.cellId)}><span className="cell-symbol">✳</span><span className="cell-info"><b>{cell.cellId.replace('_', ' ').toUpperCase()}</b><small>{cell.directionLabel} · {cell.speedKmH === null ? 'sin vector' : `${Math.round(cell.speedKmH)} km/h`}</small></span><span className="dbz-value">{cell.currentCore.maxDbz}<small>dBZ</small></span></button>)}</div>{relevantCells.length > 5 && <button className="button all-cells" onClick={() => setShowAllCells((value) => !value)}>{showAllCells ? 'Ver menos' : 'Ver todas las celdas'}</button>}</>}</section>
+        <section className="panel-card cells-card"><div className="section-heading"><div><p className="eyebrow">ANÁLISIS EN VIVO</p><h2>Celdas detectadas <span className="count">{listCells.length}</span></h2>{userLocation && <small className="muted">a menos de {INTEREST_RADIUS_KM} km de tu ubicación{farCellCount > 0 && !showFarCells ? ` · ${farCellCount} más lejos ocultas` : ''}</small>}</div></div>{listCells.length === 0 ? <div className="empty-state"><span>◌</span><p>{tracks.length === 0 ? 'No hay núcleos activos en este cuadro.' : `No hay celdas a menos de ${INTEREST_RADIUS_KM} km de tu ubicación.`}</p><small>{tracks.length === 0 ? 'La detección requiere ecos de reflectividad sostenidos.' : 'El radar sigue mostrando las tormentas más lejanas.'}</small></div> : <><div className="cell-list">{(showAllCells ? listCells : listCells.slice(0, 5)).map((cell) => <button key={cell.cellId} className={`cell-row ${selectedCell?.cellId === cell.cellId ? 'selected' : ''}`} onClick={() => setSelectedCellId(cell.cellId)}><span className="cell-symbol">✳</span><span className="cell-info"><b>{cell.cellId.replace('_', ' ').toUpperCase()}</b><small>{cell.directionLabel} · {cell.speedKmH === null ? 'sin vector' : `${Math.round(cell.speedKmH)} km/h`}</small></span><span className="dbz-value">{cell.currentCore.maxDbz}<small>dBZ</small></span></button>)}</div>{listCells.length > 5 && <button className="button all-cells" onClick={() => setShowAllCells((value) => !value)}>{showAllCells ? 'Ver menos' : 'Ver todas las celdas'}</button>}</>}{userLocation && (farCellCount > 0 || showFarCells) && <button className="button all-cells" onClick={() => setShowFarCells((value) => !value)}>{showFarCells ? 'Ocultar celdas lejanas' : `Mostrar ${farCellCount} celdas más lejanas`}</button>}</section>
         <section className="panel-card risk-card">
           <div className="section-heading"><div><p className="eyebrow">ALERTA 1 · APROXIMACIÓN</p><h2>{focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'Tormenta en trayectoria a tu zona' : 'Seguimiento de tormentas'}</h2></div><span className={`risk-badge ${focusedAlert?.proximity === 'APPROACHING' || focusedAlert?.proximity === 'OVER_AREA' ? 'risk-high' : 'risk-none'}`}>{focusedAlert?.proximity === 'OVER_AREA' ? 'SOBRE TU ZONA' : focusedAlert?.proximity === 'APPROACHING' ? 'SE APROXIMA' : 'SIN ALERTA'}</span></div>
           {!isLive && <p className="historical-note">Lectura retrospectiva del frame {selectedIndex + 1}/{processed.length}; no activa sonidos. <button type="button" onClick={goLive}>IR A ACTUAL</button></p>}

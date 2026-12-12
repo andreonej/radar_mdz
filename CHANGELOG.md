@@ -86,3 +86,11 @@
 - No se dibuja la proyección en modo histórico, ni cuando la celda es estacionaria o no tiene vector fiable.
 ### Agregado
 - `maxReliableSpeedKmH` en la configuración del tracker; `computeSmoothedKinematics` exportada; 5 tests nuevos.
+
+## Zona de interés y ubicación recordada (2026-12-12)
+### Agregado
+- Zona de interés de 100 km alrededor de la ubicación: la lista de celdas y los marcadores del mapa solo muestran las celdas dentro de ese radio (más la celda enfocada). El botón "Mostrar N celdas más lejanas" las incluye a demanda. El radar sigue mostrando toda la imagen y las alertas siguen evaluando todas las celdas.
+- La ubicación (GPS o punto manual) se guarda solo en el dispositivo (`localStorage`, módulo `services/location`) y se restaura al abrir la app. Si el permiso de geolocalización ya fue concedido, la posición GPS se actualiza sola al abrir, sin mostrar avisos de permiso por sorpresa.
+- Casilla "Recordar mi ubicación en este dispositivo" (activada por defecto; al desactivarla se borra lo guardado). "Quitar ubicación" también borra lo guardado. La ubicación nunca se envía.
+### Cambiado
+- Los E2E de geolocalización reflejan el nuevo comportamiento (ubicación automática con permiso concedido, opción de no recordar, persistencia del punto manual).
