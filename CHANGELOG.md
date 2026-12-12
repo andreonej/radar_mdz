@@ -94,3 +94,11 @@
 - Casilla "Recordar mi ubicación en este dispositivo" (activada por defecto; al desactivarla se borra lo guardado). "Quitar ubicación" también borra lo guardado. La ubicación nunca se envía.
 ### Cambiado
 - Los E2E de geolocalización reflejan el nuevo comportamiento (ubicación automática con permiso concedido, opción de no recordar, persistencia del punto manual).
+
+## Corrección de falsas alarmas de aproximación (2026-12-12)
+### Corregido
+- Una celda casi estacionaria, lejana (~12 km) o con seguimiento degradado podía marcar "Llega en ~1 min": la incertidumbre de la trayectoria (que crece con el tiempo y con los cuadros perdidos) alcanzaba el radio de impacto aunque el núcleo nunca se acercara. Ahora el ETA se calcula solo para celdas que realmente se acercan (movimiento APPROACHING), observadas en el último cuadro (no COASTED), y la tolerancia por incertidumbre se acota a la mitad del radio de impacto y excluye la penalización por cuadros perdidos.
+- Las celdas de menos de 8 km/h (`MIN_APPROACH_SPEED_KMH`) se tratan como casi estacionarias: no se estima llegada ni se dibuja trayectoria (evita los rótulos +15/+30/+45 apilados).
+- La tabla de proyección muestra la distancia estimada del núcleo, en lugar de "distancia mínima" (distancia − incertidumbre), que podía mostrar 0.0 km para una celda que estaba a 12 km.
+### Agregado
+- 4 tests de regresión con el caso observado (celda lenta con seguimiento degradado, celda lenta que se acerca, celda COASTED y celda real con ETA coherente).

@@ -17,6 +17,9 @@ export function isHailActionable(alert: Pick<CellAlert, 'hailSignal' | 'proximit
   return alert.hailSignal === signal && (alert.proximity === 'OVER_AREA' || alert.proximity === 'APPROACHING');
 }
 
+/** Por debajo de esta velocidad una celda se trata como casi estacionaria: no se estima llegada ni se dibuja trayectoria. */
+export const MIN_APPROACH_SPEED_KMH = 8;
+
 export class AlertEngine {
   private readonly config: AlertEngineConfig;
   private readonly lastNotified = new Map<string, number>();
@@ -32,15 +35,19 @@ export class AlertEngine {
     const distNow = referencePoint ? calculateDistanceKm(cell.positionGeo, referencePoint) : null;
     const furthestProjection = projection.positions.at(-1)!;
     const distFuture = referencePoint ? calculateDistanceKm(furthestProjection.center, referencePoint) : null;
-    const movement: MovementTrend = distNow === null || distFuture === null || cell.speedKmH === null ? 'UNKNOWN' : cell.isStationary || Math.abs(distNow - distFuture) < 1 ? 'STATIONARY' : distFuture < distNow ? 'APPROACHING' : 'RECEDING';
+    const movement: MovementTrend = distNow === null || distFuture === null || cell.speedKmH === null ? 'UNKNOWN' : cell.isStationary || cell.speedKmH < MIN_APPROACH_SPEED_KMH || Math.abs(distNow - distFuture) < 1 ? 'STATIONARY' : distFuture < distNow ? 'APPROACHING' : 'RECEDING';
     const effectiveCellRadiusKm = Math.max(2, Math.sqrt(Math.max(0, cell.currentCore.areaKm2) / Math.PI));
     const overlapsCurrentArea = referencePoint !== null && (isPointInBounds(referencePoint, cell.currentCore.bboxGeo) || (distNow !== null && distNow <= effectiveCellRadiusKm + Math.max(0, referenceAccuracyKm)));
     const accuracyKm = Math.max(0, referenceAccuracyKm);
-    // ETA solo si la trayectoria realmente entra al radio de impacto (con incertidumbre) dentro del horizonte; sin extrapolaciones lineales.
+    // ETA solo si la trayectoria realmente entra al radio de impacto dentro del horizonte; sin extrapolaciones lineales.
+    // La tolerancia por incertidumbre está acotada (la mitad del radio de impacto) y no incluye la penalización por cuadros perdidos:
+    // de lo contrario una celda casi quieta o mal seguida "llegaría" solo porque su incertidumbre crece.
+    const toleranceCapKm = this.config.impactRadiusKm / 2;
     let etaMinutes: number | null = null;
-    if (referencePoint !== null) {
+    if (referencePoint !== null && movement === 'APPROACHING' && cell.lifecycleState !== 'COASTED') {
       for (let minutes = 1; minutes <= IMPACT_HORIZON_MINUTES; minutes += 1) {
-        if (calculateDistanceKm(projectCellPosition(cell, minutes), referencePoint) <= this.config.impactRadiusKm + uncertaintyRadiusKm(cell, minutes) + accuracyKm) { etaMinutes = minutes; break; }
+        const toleranceKm = Math.min(toleranceCapKm, uncertaintyRadiusKm(cell, minutes, 8, false));
+        if (calculateDistanceKm(projectCellPosition(cell, minutes), referencePoint) <= this.config.impactRadiusKm + toleranceKm + accuracyKm) { etaMinutes = minutes; break; }
       }
     }
     const entersProjectedArea = etaMinutes !== null;

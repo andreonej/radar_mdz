@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TrackedCell } from '../../services/tracking/CellTracker';
+import { calculateDestination } from '../../services/geography';
 import { AlertEngine, isHailActionable } from '../../services/alerts/AlertEngine';
 
 function makeCell(overrides: Partial<TrackedCell> = {}): TrackedCell {
@@ -81,5 +82,39 @@ describe('AlertEngine con ubicación del usuario', () => {
     const alert = new AlertEngine().evaluateCell(cell, now, true, { lat: -34, lon: -68 });
     expect(alert.hailSignal).toBe('INSUFFICIENT');
     expect(isHailActionable(alert)).toBe(false);
+  });
+
+  describe('falsas alarmas por incertidumbre o seguimiento degradado', () => {
+    const home = { lat: -32.88, lon: -68.85 };
+    const around = (bearingFromHomeDeg: number, km: number) => calculateDestination(home, bearingFromHomeDeg, km);
+
+    it('una celda casi estacionaria a ~12 km con seguimiento degradado no genera "Llega en ~1 min"', () => {
+      for (const lifecycleState of ['TRACKED', 'COASTED'] as const) {
+        const cell = makeCell({ positionGeo: around(340, 12.6), speedKmH: 5, bearingDeg: 20, lifecycleState, trackingConfidence: 'LOW', missedFrameCount: 3 });
+        const alert = new AlertEngine().evaluateCell(cell, now, true, home);
+        expect(alert.proximity, lifecycleState).not.toBe('APPROACHING');
+        expect(alert.etaMinutes, lifecycleState).toBeNull();
+      }
+    });
+
+    it('una celda lenta (5 km/h) que se acerca desde 20 km no marca llegada: tardaría horas', () => {
+      const cell = makeCell({ positionGeo: around(0, 20), speedKmH: 5, bearingDeg: 180, trackingConfidence: 'MEDIUM' });
+      const alert = new AlertEngine().evaluateCell(cell, now, true, home);
+      expect(alert.proximity).not.toBe('APPROACHING');
+      expect(alert.etaMinutes).toBeNull();
+    });
+
+    it('una celda sin detección en el último cuadro (COASTED) no se considera en aproximación aunque su posición extrapolada apunte a la zona', () => {
+      const cell = makeCell({ positionGeo: around(0, 40), speedKmH: 45, bearingDeg: 180, lifecycleState: 'COASTED', missedFrameCount: 1 });
+      expect(new AlertEngine().evaluateCell(cell, now, true, home).proximity).not.toBe('APPROACHING');
+    });
+
+    it('una celda real que viene hacia la zona sigue marcando aproximación con un ETA coherente con su velocidad', () => {
+      const cell = makeCell({ positionGeo: around(0, 40), speedKmH: 60, bearingDeg: 180, trackingConfidence: 'MEDIUM' });
+      const alert = new AlertEngine().evaluateCell(cell, now, true, home);
+      expect(alert.proximity).toBe('APPROACHING');
+      expect(alert.etaMinutes!).toBeGreaterThanOrEqual(25);
+      expect(alert.etaMinutes!).toBeLessThanOrEqual(40);
+    });
   });
 });
