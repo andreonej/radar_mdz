@@ -144,12 +144,34 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 @media (max-width: 380px) { .side-panel { left: 8px; right: 8px; }.top-actions { gap: 5px; }.brand strong { font-size: 14px; }.brand-mark { width: 30px; height: 30px; }.status-pill { max-width: 100px; overflow: hidden; padding: 0 7px; font-size: 14px; white-space: nowrap; }.timeline { left: 8px; right: 8px; padding: 10px; gap: 0 7px; }.playback-controls label { gap: 5px; }.map-legend { right: 8px; bottom: auto; }.center-button { right: 8px; } }
 @media (min-width: 381px) and (max-width: 430px) { .brand { gap: 7px; padding-right: 9px; }.brand strong { font-size: 14px; }.brand-mark { width: 30px; height: 30px; }.top-actions { gap: 6px; }.status-pill { padding: 0 9px; } }
 @media (min-width: 768px) {
-  .side-panel { top: 0; bottom: 0; left: 20px; right: auto; width: min(410px, calc(100vw - 40px)); height: 100dvh; padding: 20px 0 22px; border: 0; border-radius: 24px; background: transparent; backdrop-filter: none; transform: none; visibility: visible; pointer-events: auto; }
+  :root { --desktop-panel-width: clamp(290px, 25vw, 350px); }
+  .side-panel { top: 0; bottom: 0; left: 12px; right: auto; width: var(--desktop-panel-width); height: 100dvh; gap: 8px; padding: 12px 0 16px; border: 0; border-radius: 18px; background: transparent; backdrop-filter: none; transform: none; visibility: visible; pointer-events: auto; }
   .side-panel.sheet-closed { height: 100dvh; transform: none; visibility: visible; pointer-events: auto; }
   .side-panel:not(.sheet-medium):not(.sheet-expanded) > .panel-card:not(.peek-summary) { display: block; }.side-panel:not(.sheet-medium):not(.sheet-expanded) > .panel-card.sheet-source { display: flex; }.side-panel:not(.sheet-medium):not(.sheet-expanded) { height: 100dvh; }.sheet-handle,.peek-summary { display: none; }
   .side-panel::before { position: absolute; left: -20px; right: -16px; top: -20px; width: auto; height: 100px; }
-  .topbar .brand { display: none; }.top-actions { top: 0; right: 0; }.info-fab,.sheet-close,.panel-install { display: none; }.timeline { position: fixed; left: 50%; right: auto; bottom: 24px; width: min(620px, calc(100vw - 480px)); min-width: 420px; transform: translateX(calc(-50% + 200px)); padding: 15px 18px; }
-  .map-legend { top: 78px; bottom: auto; right: 24px; max-width: 420px; flex-wrap: wrap; }.map-legend > span:not(.legend-scale) { display: flex; }.side-panel .panel-card { border-radius: 20px; }.hero-card { left: 450px; right: auto; width: min(410px, calc(100vw - 480px)); top: 20px; }.leaflet-control-zoom { display: block; }.leaflet-bottom { bottom: 8px; }
+  .topbar .brand { display: none; }.top-actions { top: 10px; right: 12px; }.info-fab,.sheet-close,.panel-install { display: none; }
+  .timeline { position: fixed; left: calc(50% + var(--desktop-panel-width) / 2 + 16px); right: auto; bottom: 16px; width: min(560px, calc(100vw - var(--desktop-panel-width) - 80px)); min-width: 0; transform: translateX(-50%); padding: 10px 14px; border-radius: 16px; }
+  .timeline .play-button { width: 40px; height: 40px; border-radius: 13px; }.timeline .playback-controls select,.timeline .live-button { min-height: 38px; height: 38px; font-size: 12px; }
+  .map-legend { top: 70px; bottom: auto; right: 16px; max-width: 380px; flex-wrap: wrap; padding: 8px 10px; font-size: 12px; }.map-legend > span:not(.legend-scale) { display: flex; }.map-legend .legend-scale .scale-caption { font-size: 12px; }
+  .side-panel .panel-card { padding: 12px; border-radius: 16px; box-shadow: 0 8px 22px #05040c55; }.side-panel .panel-card h2 { font-size: 15px; }.side-panel .eyebrow { margin-bottom: 4px; font-size: 11px; letter-spacing: .07em; }
+  .side-panel .muted,.side-panel .situation,.side-panel .cell-situation,.side-panel .hail-message,.side-panel .historical-note,.side-panel .observation-time,.side-panel .distance-note,.side-panel .confidence-row,.side-panel .location-reflectivity,.side-panel .privacy-note,.side-panel .location-details,.side-panel .remember-toggle { font-size: 12px; line-height: 1.4; }
+  .side-panel .situation,.side-panel .cell-situation,.side-panel .hail-message,.side-panel .location-reflectivity { padding: 9px 10px; border-radius: 12px; }.side-panel .section-heading { gap: 8px; }
+  .side-panel .risk-badge { min-height: 25px; padding: 3px 8px; font-size: 11px; }
+  .side-panel .projection-row { gap: 6px; margin-top: 9px; }.side-panel .projection-row div { gap: 5px; padding: 9px 7px; border-radius: 12px; }.side-panel .projection-row small,.side-panel .projection-row span,.side-panel .projection-row b { font-size: 11px; line-height: 1.35; }.side-panel .confidence-row { margin-top: 10px; padding-top: 9px; }
+  .side-panel .cell-row { min-height: 44px; gap: 8px; padding: 6px 8px; }.side-panel .cell-info b,.side-panel .cell-info small { font-size: 12px; }.side-panel .cell-info small { margin-top: 2px; }.side-panel .dbz-value { font-size: 14px; }
+  .side-panel .button,.side-panel .location-actions button,.side-panel .location-details button { min-height: 36px; font-size: 12px; }.side-panel .operational-meta { gap: 6px; margin-top: 10px; padding-top: 9px; font-size: 12px; }
+  .hero-card { left: calc(var(--desktop-panel-width) + 32px); right: auto; width: min(360px, calc(100vw - var(--desktop-panel-width) - 56px)); min-height: 68px; padding: 9px 12px; border-radius: 16px; }.hero-copy h1 { font-size: clamp(20px, 2vw, 25px); }.hero-copy p { font-size: 12px; }.hero-card .risk-badge { min-height: 28px; font-size: 12px; }
+  .center-button { top: 145px; right: 14px; min-height: 40px; min-width: 40px; border-radius: 12px; font-size: 16px; }.center-button span { font-size: 12px; }
+  .leaflet-bar a { width: 36px !important; height: 36px !important; line-height: 36px !important; }.leaflet-control-zoom { display: block; }.leaflet-bottom { bottom: 6px; }.leaflet-control-attribution { font-size: 11px !important; }
+}
+@media (min-width: 768px) and (max-width: 1000px) {
+  .hero-card { width: min(300px, calc(100vw - var(--desktop-panel-width) - 56px)); }
+  .map-legend { top: 104px; max-width: 280px; }
+  .center-button { top: 188px; }
+}
+@media (min-width: 1001px) {
+  .hero-card { width: min(380px, calc(100vw - var(--desktop-panel-width) - 56px)); }
+  .hero-card .risk-badge { position: relative; top: -4px; min-width: 132px; justify-content: center; padding-inline: 12px; white-space: nowrap; }
 }
 @media (prefers-reduced-motion: no-preference) { .risk-card:has(.risk-high) { animation: alert-glow 3s ease-in-out infinite; } @keyframes alert-glow { 50% { box-shadow: 0 12px 35px #f43f5e22, 0 0 24px #f43f5e1c; } } }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
