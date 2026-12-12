@@ -248,6 +248,13 @@ export function App() {
     userLocation?.point ?? null,
     snapshot.isDataFreshForAlerts,
   ), [precipitationTracks, activeFrameDimensions, userLocation, snapshot.isDataFreshForAlerts]);
+  const hailFootprintWatch = (() => {
+    const footprint = precipitationAssessment.cell;
+    const impactRelevant = precipitationAssessment.status === 'OVER_AREA' || precipitationAssessment.status === 'APPROACHING';
+    if (!impactRelevant || !footprint || footprint.currentCore.maxDbz < DEFAULT_ALERT_CONFIG.hailPotentialDbz
+      || footprint.history.length < 3 || footprint.trackingConfidence === 'LOW') return false;
+    return footprint.history.slice(-3).filter((observation) => observation.maxDbz >= DEFAULT_ALERT_CONFIG.hailPotentialDbz).length >= 2;
+  })();
   const precipitationMapCells = precipitationTracks.filter((cell) => cell.lifecycleState !== 'COASTED' && (!userLocation
     || calculateDistanceKm(cell.positionGeo, userLocation.point) - Math.min(25, Math.sqrt(Math.max(0, cell.currentCore.areaKm2) / Math.PI)) <= INTEREST_RADIUS_KM
     || cell.cellId === precipitationAssessment.cell?.cellId));
@@ -499,10 +506,11 @@ export function App() {
           <p className="muted">La trayectoria es una estimación lineal, no un pronóstico garantizado.</p>
         </section>
         <section className="panel-card hail-card">
-          <div className="section-heading"><div><p className="eyebrow">ALERTA 2 · POTENCIAL GRANICERO</p><h2>Señal de reflectividad alta</h2></div><span className={`risk-badge ${hailCandidate ? 'risk-critical' : hailInsufficient ? 'risk-moderate' : 'risk-none'}`}>{hailCandidate ? 'POTENCIAL' : hailInsufficient ? 'VIGILANCIA' : 'SIN SEÑAL'}</span></div>
+          <div className="section-heading"><div><p className="eyebrow">ALERTA 2 · GRANIZO</p><h2>Reflectividad y trayectoria</h2></div><span className={`risk-badge ${hailCandidate ? 'risk-critical' : hailFootprintWatch || hailInsufficient ? 'risk-moderate' : 'risk-none'}`}>{hailCandidate ? 'POTENCIAL' : hailFootprintWatch || hailInsufficient ? 'VIGILANCIA' : 'SIN SEÑAL'}</span></div>
           {!userLocation ? <p className="muted">Marca tu ubicación para saber si una celda con señal de potencial granicero podría afectar tu zona.</p>
             : !snapshot.isDataFreshForAlerts ? <p className="muted">Sin datos recientes: no se puede evaluar una señal actual de potencial granicero.</p>
               : hailCandidate && hailCell ? <><p className="hail-message"><b>{hailCandidate.cellId}</b>: núcleo de {hailCell.currentCore.maxDbz} dBZ, detectado en {hailCell.history.length} cuadros. {hailCandidate.proximity === 'OVER_AREA' ? 'La celda está sobre tu zona.' : hailCandidate.proximity === 'APPROACHING' ? `Se proyecta hacia tu zona${hailCandidate.etaMinutes !== null ? ` en ~${hailCandidate.etaMinutes} min` : ''}.` : `Está a ${Math.round(hailCandidate.distanceToTargetKm ?? 0)} km de tu zona.`}</p><p className="muted">Indicio de potencial granicero por reflectividad persistente ≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ. El radar no confirma que esté cayendo granizo.</p>{!isLive && <small className="observation-time">Lectura retrospectiva; sin notificación sonora.</small>}</>
+                : hailFootprintWatch && precipitationAssessment.cell ? <><p className="hail-message">La misma huella de precipitación que {precipitationAssessment.status === 'OVER_AREA' ? 'alcanza tu punto' : `se proyecta hacia tu punto${precipitationAssessment.etaMinutes !== null ? ` en ~${precipitationAssessment.etaMinutes} min` : ''}`} contiene un eco de {precipitationAssessment.cell.currentCore.maxDbz} dBZ, con ≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ en al menos 2 de los últimos 3 cuadros. El núcleo intenso no necesita cruzar exactamente tu ubicación para activar esta vigilancia.</p><p className="muted">Es una vigilancia por reflectividad en la tormenta asociada, no una probabilidad calculada ni confirmación de granizo en superficie.</p>{!isLive && <small className="observation-time">Lectura retrospectiva; sin notificación sonora.</small>}</>
                 : hailInsufficient && hailInsufficientCell ? <p className="hail-message">La celda {hailInsufficient.cellId} alcanzó {hailInsufficientCell.currentCore.maxDbz} dBZ, pero aún faltan observaciones o confianza para valorar si persiste la señal.</p>
                   : <p className="muted">{!isLive ? 'En este cuadro histórico no se detecta una señal persistente de reflectividad ' : 'No se detecta una señal persistente de reflectividad '}≥{DEFAULT_ALERT_CONFIG.hailPotentialDbz} dBZ en celdas próximas que se acerquen a tu zona.</p>}
         </section>
